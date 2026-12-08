@@ -1409,7 +1409,7 @@ test('attendee changes merge instead of rewriting the guest list', async () => {
   assert.ok(fn, 'changeAttendees must exist');
   assert.match(fn[0], /events\.get\(/, 'it must read the current attendees before patching');
   assert.match(fn[0], /const kept = existing\.find/, 'surviving attendees must be carried over whole');
-  assert.match(fn[0], /toLowerCase/, 'address matching must be case-insensitive');
+  assert.match(fn[0], /toLowerCase|norm\(/, 'address matching must be case-insensitive');
 });
 
 test('changeAttendees preserves a room and RSVPs when adding one person', async () => {
@@ -1431,7 +1431,7 @@ test('changeAttendees preserves a room and RSVPs when adding one person', async 
     },
   } as never;
 
-  const result = await changeAttendees(fakeCal, 'primary', 'e1', { add: ['Anna@Example.com'] }, 'all');
+  const result = await changeAttendees(fakeCal, 'primary', 'e1', { add: ['Anna@Example.com'] }, 'all', 'me@example.com');
 
   const out = sent as Array<Record<string, unknown>>;
   assert.equal(out.length, 3, 'the new person is added to the existing two');
@@ -1456,7 +1456,7 @@ test('changeAttendees will not add someone twice', async () => {
     },
   } as never;
 
-  const result = await changeAttendees(fakeCal, 'primary', 'e1', { add: ['ANNA@example.com'] }, 'none');
+  const result = await changeAttendees(fakeCal, 'primary', 'e1', { add: ['ANNA@example.com'] }, 'none', 'me@example.com');
   assert.equal(sent.length, 1, 'a differently-cased duplicate must not be added again');
   assert.deepEqual(result.added, []);
   assert.equal(sent[0]!.responseStatus, 'accepted', 'and their RSVP survives');
@@ -1482,7 +1482,7 @@ test('addOptionalAttendees flips an existing guest and invites a new one as opti
 
   const result = await changeAttendees(
     fakeCal, 'primary', 'e1',
-    { addOptional: ['ANNA@example.com', 'cecilia@example.com'] }, 'all',
+    { addOptional: ['ANNA@example.com', 'cecilia@example.com'] }, 'all', 'me@example.com',
   );
 
   const anna = sent.find((a) => a.email === 'anna@example.com')!;
@@ -1497,7 +1497,7 @@ test('addOptionalAttendees flips an existing guest and invites a new one as opti
   assert.deepEqual(result.removed, []);
 
   // Already-optional is a no-op, not re-reported as a change.
-  await changeAttendees(fakeCal, 'primary', 'e1', { addOptional: ['cecilia@example.com'] }, 'none');
+  await changeAttendees(fakeCal, 'primary', 'e1', { addOptional: ['cecilia@example.com'] }, 'none', 'me@example.com');
   assert.deepEqual(
     (sent.find((a) => a.email === 'cecilia@example.com'))!,
     { email: 'cecilia@example.com', optional: true },
@@ -1520,7 +1520,7 @@ test('createEvent marks optional attendees on the Google side', async () => {
   await createEvent(fakeCal, 'primary', {
     summary: 'Genomgång', start: '2026-09-15T09:00:00+02:00', end: '2026-09-15T09:45:00+02:00',
     attendees: ['laura@example.com'], optionalAttendees: ['annika@example.com'],
-  }, 'all');
+  }, 'all', 'me@example.com');
 
   assert.deepEqual(sent.find((a) => a.email === 'laura@example.com'), { email: 'laura@example.com' });
   assert.deepEqual(sent.find((a) => a.email === 'annika@example.com'), { email: 'annika@example.com', optional: true });
@@ -1545,6 +1545,7 @@ test('replacing the guest list still preserves survivors', async () => {
 
   const result = await changeAttendees(
     fakeCal, 'primary', 'e1', { replace: ['anna@example.com', 'cecilia@example.com'] }, 'all',
+    'me@example.com',
   );
 
   assert.equal(sent.length, 2);
@@ -1552,6 +1553,161 @@ test('replacing the guest list still preserves survivors', async () => {
   assert.deepEqual(sent[1], { email: 'cecilia@example.com' });
   assert.deepEqual(result.removed, ['bo@example.com']);
   assert.deepEqual(result.added, ['cecilia@example.com']);
+});
+
+/* ------------------------------------------------------------------ *
+ * The organiser on their own guest list
+ * ------------------------------------------------------------------ */
+
+function insertRecorder() {
+  const calls: Array<{ calendarId: string; requestBody: { attendees?: Array<Record<string, unknown>> } }> = [];
+  const fakeCal = {
+    events: {
+      insert: async (req: (typeof calls)[number]) => {
+        calls.push(req);
+        return { data: { id: 'e1', organizer: { email: 'me@example.com', self: true }, attendees: req.requestBody.attendees } };
+      },
+    },
+  } as never;
+  return { calls, fakeCal };
+}
+
+const meeting = { summary: 'Avstämning', start: '2026-12-10T10:00:00+01:00', end: '2026-12-10T10:30:00+01:00' };
+const room = 'c_188@resource.calendar.google.com';
+
+test('creating a meeting with a person puts the organiser on the guest list as accepted', async () => {
+  const { createEvent } = await import('./google/calendar.js');
+  const { calls, fakeCal } = insertRecorder();
+
+  const result = await createEvent(fakeCal, 'primary', { ...meeting, attendees: ['anna@example.com', room] }, 'all', 'me@example.com');
+
+  assert.equal(calls.length, 1, 'added in the insert itself, never patched in afterwards');
+  assert.deepEqual(calls[0]!.requestBody.attendees![0], { email: 'me@example.com', responseStatus: 'accepted' });
+  assert.equal(calls[0]!.requestBody.attendees!.length, 3);
+  assert.equal(result.organizer?.added, true);
+  assert.match(result.organizer!.note!, /me@example\.com/);
+});
+
+test('a room-only booking and a guestless event leave the organiser off', async () => {
+  const { createEvent } = await import('./google/calendar.js');
+  const { calls, fakeCal } = insertRecorder();
+
+  const roomOnly = await createEvent(fakeCal, 'primary', { ...meeting, attendees: [room] }, 'all', 'me@example.com');
+  const alone = await createEvent(fakeCal, 'primary', meeting, 'all', 'me@example.com');
+
+  assert.deepEqual(calls[0]!.requestBody.attendees, [{ email: room }]);
+  assert.equal(calls[1]!.requestBody.attendees, undefined);
+  assert.equal(roomOnly.organizer, undefined);
+  assert.equal(alone.organizer, undefined);
+});
+
+test('includeOrganizer:false books on someone else\'s behalf without adding the account', async () => {
+  const { createEvent } = await import('./google/calendar.js');
+  const { calls, fakeCal } = insertRecorder();
+
+  const result = await createEvent(
+    fakeCal, 'primary', { ...meeting, attendees: ['anna@example.com'], includeOrganizer: false }, 'all', 'me@example.com',
+  );
+
+  assert.deepEqual(calls[0]!.requestBody.attendees, [{ email: 'anna@example.com' }]);
+  assert.equal(result.organizer, undefined);
+});
+
+test('an organiser already named by the caller is accepted, not listed twice', async () => {
+  const { createEvent } = await import('./google/calendar.js');
+  const { calls, fakeCal } = insertRecorder();
+
+  await createEvent(
+    fakeCal, 'primary', { ...meeting, attendees: ['anna@example.com', 'Me@Example.com'] }, 'all', 'me@example.com',
+  );
+
+  const sent = calls[0]!.requestBody.attendees!;
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0], { email: 'Me@Example.com', responseStatus: 'accepted' });
+});
+
+test('a calendar other than the account\'s own does not get the account as guest', async () => {
+  const { createEvent, planOrganizer } = await import('./google/calendar.js');
+  const { calls, fakeCal } = insertRecorder();
+
+  const result = await createEvent(
+    fakeCal, 'team@group.calendar.google.com', { ...meeting, attendees: ['anna@example.com'] }, 'all', 'me@example.com',
+  );
+
+  assert.deepEqual(calls[0]!.requestBody.attendees, [{ email: 'anna@example.com' }]);
+  assert.equal(result.organizer?.added, false);
+  assert.match(result.organizer!.note!, /not the account's own/);
+  assert.equal(planOrganizer({ attendees: ['anna@example.com'] }, 'ME@example.com', 'me@example.com').added, true);
+});
+
+test('an organised event without its organiser among the guests is flagged', async () => {
+  const { toEventSummary } = await import('./google/calendar.js');
+  const base = { id: 'e1', start: { dateTime: '2026-12-08T10:00:00Z' }, end: { dateTime: '2026-12-08T11:00:00Z' } };
+
+  const missing = toEventSummary({
+    ...base, organizer: { email: 'me@example.com', self: true },
+    attendees: [{ email: 'rikard@example.com' }, { email: room, resource: true }],
+  });
+  const present = toEventSummary({
+    ...base, organizer: { email: 'me@example.com', self: true },
+    attendees: [{ email: 'me@example.com', self: true, responseStatus: 'accepted' }, { email: 'rikard@example.com' }],
+  });
+  const roomOnly = toEventSummary({
+    ...base, organizer: { email: 'me@example.com', self: true }, attendees: [{ email: room, resource: true }],
+  });
+  const invited = toEventSummary({
+    ...base, organizer: { email: 'rikard@example.com' }, attendees: [{ email: 'anna@example.com' }],
+  });
+
+  assert.equal(missing.organizerMissingFromGuests, true);
+  assert.equal('organizerMissingFromGuests' in present, false);
+  assert.equal('organizerMissingFromGuests' in roomOnly, false);
+  assert.equal('organizerMissingFromGuests' in invited, false);
+});
+
+test('includeOrganizer on an existing event adds the organiser and keeps everyone else', async () => {
+  const { changeAttendees } = await import('./google/calendar.js');
+  let sent: Array<Record<string, unknown>> = [];
+  const existing = [
+    { email: 'rikard@example.com', responseStatus: 'accepted' },
+    { email: room, resource: true, responseStatus: 'accepted' },
+  ];
+  const fakeCal = {
+    events: {
+      get: async () => ({ data: { organizer: { email: 'me@example.com', self: true }, attendees: existing } }),
+      patch: async (req: { sendUpdates: string; requestBody: { attendees: Array<Record<string, unknown>> } }) => {
+        sent = req.requestBody.attendees;
+        return { data: { id: 'e1', attendees: sent } };
+      },
+    },
+  } as never;
+
+  const result = await changeAttendees(fakeCal, 'primary', 'e1', { includeOrganizer: true }, 'none', 'me@example.com');
+
+  assert.deepEqual(sent, [{ email: 'me@example.com', responseStatus: 'accepted' }, ...existing]);
+  assert.equal(result.organizer?.added, true);
+  assert.deepEqual(result.added, []);
+  assert.equal(result.unchanged, 2);
+});
+
+test('includeOrganizer on an event someone else organises changes and sends nothing', async () => {
+  const { changeAttendees } = await import('./google/calendar.js');
+  let patched = false;
+  const fakeCal = {
+    events: {
+      get: async () => ({ data: { id: 'e1', organizer: { email: 'rikard@example.com' }, attendees: [{ email: 'anna@example.com' }] } }),
+      patch: async () => {
+        patched = true;
+        return { data: { id: 'e1' } };
+      },
+    },
+  } as never;
+
+  const result = await changeAttendees(fakeCal, 'primary', 'e1', { includeOrganizer: true }, 'all', 'me@example.com');
+  assert.equal(result.organizer?.added, false);
+  assert.match(result.organizer!.note!, /does not organise/);
+  assert.equal(patched, false, 'an unchanged list is not written, so nobody gets an update');
+  assert.equal(result.event.id, 'e1');
 });
 
 /* ------------------------------------------------------------------ *

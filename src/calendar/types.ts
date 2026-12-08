@@ -63,6 +63,13 @@ export interface EventSummary {
    * its "personal" level has no Google equivalent and passes through as-is.
    */
   visibility: string;
+  /**
+   * Present (and true) only when you organise the event, it has at least one
+   * person as guest, and you are not on its guest list — the state an event
+   * created through the API is left in, since only Google's own UI adds the
+   * creator. update_event's includeOrganizer repairs it.
+   */
+  organizerMissingFromGuests?: true;
 }
 
 export interface EventInput {
@@ -84,6 +91,18 @@ export interface EventInput {
    * written as normal — the tool layer says so when that happens.
    */
   visibility?: 'default' | 'public' | 'private' | 'confidential';
+  /**
+   * Put the account itself on the guest list as accepted, as calendar apps do
+   * for whoever creates a meeting. Only acted on where the provider needs it.
+   */
+  includeOrganizer?: boolean;
+}
+
+/** What happened to the organiser's own place on the guest list. */
+export interface OrganizerOutcome {
+  added: boolean;
+  /** Why not, or what the provider does instead, for the response's notes. */
+  note?: string;
 }
 
 export interface AttendeeChange {
@@ -98,6 +117,8 @@ export interface AttendeeChange {
   remove?: string[];
   /** Replace the entire list. Mutually exclusive with add/remove. */
   replace?: string[];
+  /** Add the account itself as accepted when it organises the event but is missing. */
+  includeOrganizer?: boolean;
 }
 
 export interface FreeBusySlot {
@@ -130,7 +151,11 @@ export interface CalendarApi {
   listCalendars(): Promise<CalendarSummary[]>;
   listEvents(params: ListEventsParams): Promise<EventSummary[]>;
   getEvent(calendarId: string, eventId: string): Promise<EventSummary>;
-  createEvent(calendarId: string, input: EventInput, sendUpdates: SendUpdates): Promise<EventSummary>;
+  createEvent(
+    calendarId: string,
+    input: EventInput,
+    sendUpdates: SendUpdates,
+  ): Promise<{ event: EventSummary; organizer?: OrganizerOutcome }>;
   updateEvent(
     calendarId: string,
     eventId: string,
@@ -156,6 +181,8 @@ export interface CalendarApi {
     /** Existing attendees flipped to optional by addOptional. */
     madeOptional: string[];
     unchanged: number;
+    /** Set when includeOrganizer was asked for. */
+    organizer?: OrganizerOutcome;
   }>;
   freeBusy(
     calendarIds: string[],

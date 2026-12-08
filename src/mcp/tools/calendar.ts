@@ -231,6 +231,10 @@ export function registerCalendarTools(server: McpServer, user: User): void {
       description:
         'Creates an event. Use ISO 8601 datetimes for timed events, or YYYY-MM-DD for all-day ' +
         'events. Adding attendees emails them an invitation unless sendUpdates is "none".\n\n' +
+        'When a person is invited, the account itself is put on the guest list as accepted, as ' +
+        'calendar apps do for whoever calls a meeting (organizerAdded in the response). Pass ' +
+        'includeOrganizer:false when booking on someone else\'s behalf. Room-only bookings are ' +
+        'left alone.\n\n' +
         'Recurrence takes RRULE strings for both providers. Outlook supports a single rule with ' +
         'FREQ=DAILY/WEEKLY/MONTHLY/YEARLY plus INTERVAL, BYDAY, BYMONTHDAY, BYMONTH, COUNT and ' +
         'UNTIL; anything outside that is refused by name rather than silently dropped.',
@@ -263,6 +267,10 @@ export function registerCalendarTools(server: McpServer, user: User): void {
           .optional()
           .describe('RRULE strings, e.g. ["RRULE:FREQ=WEEKLY;COUNT=10"].'),
         visibility: visibilityArg,
+        includeOrganizer: z
+          .boolean()
+          .default(true)
+          .describe('Put this account on the guest list as accepted. false = do not add me.'),
         calendarId: calendarIdArg,
         sendUpdates: sendUpdatesArg,
         account: accountArg,
@@ -273,7 +281,7 @@ export function registerCalendarTools(server: McpServer, user: User): void {
       guard(async () => {
         const acc = resolveAccount(user, args.account);
         const cal = await calendarApi(acc);
-        const event = await cal.createEvent(
+        const { event, organizer } = await cal.createEvent(
           args.calendarId,
           {
             summary: args.summary,
@@ -287,17 +295,20 @@ export function registerCalendarTools(server: McpServer, user: User): void {
             addConference: args.addConference,
             recurrence: args.recurrence,
             visibility: args.visibility,
+            includeOrganizer: args.includeOrganizer,
           },
           args.sendUpdates,
         );
         const notes = [
           ...sendUpdatesNote(acc.provider, args.sendUpdates),
           ...visibilityNote(acc.provider, args.visibility),
+          ...(organizer?.note ? [organizer.note] : []),
         ];
         return ok({
           created: true,
           account: acc.email,
           calendarId: args.calendarId,
+          organizerAdded: organizer?.added ?? false,
           ...(notes.length ? { notes } : {}),
           event,
         });
@@ -316,6 +327,9 @@ export function registerCalendarTools(server: McpServer, user: User): void {
         'guest to optional without touching their RSVP. A room is an attendee, not the location field — book or release it by ' +
         'its resource address (find_rooms lists yours). location is free text and books ' +
         'nothing.\n\n' +
+        'includeOrganizer:true puts this account back on the guest list as accepted, for an ' +
+        'event it organises that reports organizerMissingFromGuests; with sendUpdates:"none" ' +
+        'the guests are not emailed.\n\n' +
         'For a repeating event this changes one occurrence unless you pass applyTo:"series".',
       inputSchema: {
         eventId: z.string().describe('Event id, from list_events.'),
@@ -352,6 +366,10 @@ export function registerCalendarTools(server: McpServer, user: User): void {
           ),
         recurrence: z.array(z.string()).optional().describe('Replacement RRULE list.'),
         visibility: visibilityArg,
+        includeOrganizer: z
+          .boolean()
+          .optional()
+          .describe('true = add this account as an accepted guest if it organises the event.'),
         applyTo: z
           .enum(['instance', 'series'])
           .default('instance')
@@ -370,7 +388,8 @@ export function registerCalendarTools(server: McpServer, user: User): void {
           (args.addAttendees?.length ?? 0) +
           (args.addOptionalAttendees?.length ?? 0) +
           (args.removeAttendees?.length ?? 0) +
-          (args.setAttendees ? 1 : 0);
+          (args.setAttendees ? 1 : 0) +
+          (args.includeOrganizer ? 1 : 0);
 
         if (
           args.setAttendees &&
@@ -438,20 +457,29 @@ export function registerCalendarTools(server: McpServer, user: User): void {
         }
 
         let attendeeResult:
-          | { added: string[]; removed: string[]; madeOptional?: string[]; unchanged: number }
+          | {
+              added: string[];
+              removed: string[];
+              madeOptional?: string[];
+              unchanged: number;
+              organizerAdded?: boolean;
+            }
           | undefined;
 
         if (attendeeArgsGiven > 0) {
           const result = await cal.changeAttendees(
             args.calendarId,
             targetId,
-            args.setAttendees
-              ? { replace: args.setAttendees }
-              : {
-                  add: args.addAttendees,
-                  addOptional: args.addOptionalAttendees,
-                  remove: args.removeAttendees,
-                },
+            {
+              ...(args.setAttendees
+                ? { replace: args.setAttendees }
+                : {
+                    add: args.addAttendees,
+                    addOptional: args.addOptionalAttendees,
+                    remove: args.removeAttendees,
+                  }),
+              includeOrganizer: args.includeOrganizer,
+            },
             args.sendUpdates,
           );
           event = result.event;
@@ -460,7 +488,9 @@ export function registerCalendarTools(server: McpServer, user: User): void {
             removed: result.removed,
             ...(result.madeOptional.length ? { madeOptional: result.madeOptional } : {}),
             unchanged: result.unchanged,
+            ...(result.organizer ? { organizerAdded: result.organizer.added } : {}),
           };
+          if (result.organizer?.note) notes.push(result.organizer.note);
 
           const droppedRooms = before.rooms.filter(
             (r) => !event.rooms.some((k) => k.email === r.email),

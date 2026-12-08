@@ -456,6 +456,25 @@ Events report their rooms separately (`rooms`) and flag each attendee with
 The response says what actually changed, including when a room booking was
 released or taken.
 
+### The organiser on their own guest list
+
+Google Calendar's UI puts whoever creates a meeting on the guest list as
+accepted; the Calendar API does not, so an event created through it invited
+everyone except the person who called it. `create_event` now does what the UI
+does: when at least one person (not just a room) is invited, the account is
+added as an accepted guest in the same insert, and the response says so in
+`organizerAdded` and `notes`. Room-only bookings, events without guests, and
+calendars other than the account's own (where the calendar is the organiser)
+are left alone; `includeOrganizer: false` opts out when booking for someone
+else.
+
+Events that are already in that state report `organizerMissingFromGuests: true`.
+`update_event` with `includeOrganizer: true` repairs one, keeping every RSVP and
+room; with `sendUpdates: "none"` the guests are not emailed.
+
+Outlook needs none of this: Graph keeps the organiser outside the attendee list
+and every client shows them on the invitation, so the response only says so.
+
 `find_rooms` lists the rooms you have used before, most frequent first, with the
 address needed to book one. Enumerating every room in an organisation needs
 Workspace admin rights, which this server does not have — but the rooms you have

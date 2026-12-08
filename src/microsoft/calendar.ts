@@ -55,6 +55,9 @@ interface GraphCalendar {
   owner?: { address?: string | null } | null;
 }
 
+const OUTLOOK_ORGANIZER_NOTE =
+  'Outlook shows the organiser on the invitation itself, so no guest entry is added.';
+
 /** Outlook's response words in Google's vocabulary, so agents see one set. */
 const RESPONSE_TO_GOOGLE: Record<string, string> = {
   none: 'needsAction',
@@ -435,7 +438,13 @@ export function microsoftCalendarApi(graph: Graph, accountEmail: string): Calend
         eventBody(input),
         utc,
       );
-      return toEventSummary(created, accountEmail);
+      const event = toEventSummary(created, accountEmail);
+      // Graph keeps the organiser outside the attendee list and Outlook shows
+      // them on the invitation anyway; adding the account would invite itself.
+      const invited = (input.attendees?.length ?? 0) + (input.optionalAttendees?.length ?? 0);
+      return invited && input.includeOrganizer !== false
+        ? { event, organizer: { added: false, note: OUTLOOK_ORGANIZER_NOTE } }
+        : { event };
     },
 
     async updateEvent(_calendarId, eventId, input, _sendUpdates) {
@@ -527,18 +536,32 @@ export function microsoftCalendarApi(graph: Graph, accountEmail: string): Calend
         }
       }
 
-      const updated = await graph.patch<GraphEvent>(
-        `/me/events/${encodeURIComponent(eventId)}`,
-        { attendees: next },
-        utc,
-      );
+      const organizer = change.includeOrganizer
+        ? { added: false, note: OUTLOOK_ORGANIZER_NOTE }
+        : undefined;
+
+      // Outlook cannot be told not to notify, so a request that changes no
+      // guest (only includeOrganizer) must not be sent at all.
+      const unchangedList =
+        !!organizer && !change.replace && !added.length && !removed.length && !madeOptional.length;
+      const event = unchangedList
+        ? toEventSummary(before, accountEmail)
+        : toEventSummary(
+            await graph.patch<GraphEvent>(
+              `/me/events/${encodeURIComponent(eventId)}`,
+              { attendees: next },
+              utc,
+            ),
+            accountEmail,
+          );
 
       return {
-        event: toEventSummary(updated, accountEmail),
+        event,
         added,
         removed,
         madeOptional,
         unchanged: next.length - added.length,
+        ...(organizer ? { organizer } : {}),
       };
     },
 

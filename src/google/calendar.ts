@@ -9,6 +9,7 @@ import type {
   EventSummary,
   FreeBusySlot,
   ListEventsParams,
+  OrganizerOutcome,
   RoomUsage,
   SendUpdates,
 } from '../calendar/types.js';
@@ -49,6 +50,10 @@ export function toEventSummary(e: calendar_v3.Schema$Event): EventSummary {
     isSelf: a.self ?? false,
   }));
   const self = (e.attendees ?? []).find((a) => a.self);
+  const organizerMissing =
+    (e.organizer?.self ?? false) &&
+    !self &&
+    attendees.some((a) => !a.isResource && !a.isSelf);
 
   return {
     id: e.id ?? '',
@@ -71,6 +76,7 @@ export function toEventSummary(e: calendar_v3.Schema$Event): EventSummary {
     recurringEventId: e.recurringEventId ?? null,
     isRecurringInstance: !!e.recurringEventId,
     visibility: e.visibility ?? 'default',
+    ...(organizerMissing ? { organizerMissingFromGuests: true as const } : {}),
   };
 }
 
@@ -122,21 +128,67 @@ function toEventDateTime(
   return { dateTime: value, ...(timeZone ? { timeZone } : {}) };
 }
 
-function toRequestBody(input: EventInput): calendar_v3.Schema$Event {
+const norm = (e: string) => e.trim().toLowerCase();
+
+function isRoomAddress(email: string): boolean {
+  return /@resource\.calendar\.google\.com$/i.test(email.trim());
+}
+
+/**
+ * Whether to put the account on the guest list of an event it is creating.
+ *
+ * Google's own UI adds the creator as an accepted guest; the API saves exactly
+ * the list it is given, so guests got an invitation without the person who
+ * called the meeting. This mirrors the UI: only when someone other than a room
+ * is invited, and only in the account's own calendar — in a shared calendar the
+ * calendar is the organiser, and adding the account would invite it.
+ */
+export function planOrganizer(
+  input: Pick<EventInput, 'attendees' | 'optionalAttendees' | 'includeOrganizer'>,
+  calendarId: string,
+  accountEmail: string,
+): OrganizerOutcome {
+  if (input.includeOrganizer === false) return { added: false };
+  const guests = [...(input.attendees ?? []), ...(input.optionalAttendees ?? [])];
+  const self = norm(accountEmail);
+  if (!guests.some((g) => norm(g) !== self && !isRoomAddress(g))) return { added: false };
+  if (calendarId !== 'primary' && norm(calendarId) !== self) {
+    return {
+      added: false,
+      note:
+        `Not added ${accountEmail} as a guest: this calendar is not the account's own, ` +
+        'so the calendar itself is the organiser.',
+    };
+  }
+  return {
+    added: true,
+    note: `Added ${accountEmail} as a guest (accepted), as Google Calendar does for the organiser.`,
+  };
+}
+
+function toRequestBody(input: EventInput, organizerEmail?: string): calendar_v3.Schema$Event {
+  const self = organizerEmail ? norm(organizerEmail) : null;
+  const attendees: calendar_v3.Schema$EventAttendee[] = [
+    ...(input.attendees ?? []).map((email) => ({ email })),
+    ...(input.optionalAttendees ?? []).map((email) => ({ email, optional: true })),
+  ];
+  if (self) {
+    const mine = attendees.filter((a) => norm(a.email ?? '') === self);
+    if (mine.length) {
+      // Named by the caller already: keep one entry, now accepted.
+      const kept = { ...(mine.find((a) => !a.optional) ?? mine[0]!), responseStatus: 'accepted' };
+      attendees.splice(0, attendees.length, kept, ...attendees.filter((a) => norm(a.email ?? '') !== self));
+    } else {
+      attendees.unshift({ email: organizerEmail!, responseStatus: 'accepted' });
+    }
+  }
   return {
     summary: input.summary,
     ...(input.description !== undefined ? { description: input.description } : {}),
     ...(input.location !== undefined ? { location: input.location } : {}),
     start: toEventDateTime(input.start, input.timeZone),
     end: toEventDateTime(input.end, input.timeZone),
-    ...(input.attendees?.length || input.optionalAttendees?.length
-      ? {
-          attendees: [
-            ...(input.attendees ?? []).map((email) => ({ email })),
-            ...(input.optionalAttendees ?? []).map((email) => ({ email, optional: true })),
-          ],
-        }
-      : {}),
+    ...(attendees.length ? { attendees } : {}),
     ...(input.recurrence?.length ? { recurrence: input.recurrence } : {}),
     ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
     ...(input.addConference
@@ -157,15 +209,24 @@ export async function createEvent(
   calendarId: string,
   input: EventInput,
   sendUpdates: SendUpdates,
-): Promise<EventSummary> {
+  accountEmail: string,
+): Promise<{ event: EventSummary; organizer?: OrganizerOutcome }> {
+  const organizer = planOrganizer(input, calendarId, accountEmail);
+  // Added in the insert itself, not patched in afterwards, so the first
+  // invitation already shows the organiser and nobody is emailed twice.
   const res = await cal.events.insert({
     calendarId,
     sendUpdates,
     conferenceDataVersion: input.addConference ? 1 : 0,
-    requestBody: toRequestBody(input),
+    requestBody: toRequestBody(input, organizer.added ? accountEmail : undefined),
   });
-  return toEventSummary(res.data);
+  return {
+    event: toEventSummary(res.data),
+    ...(organizer.added || organizer.note ? { organizer } : {}),
+  };
 }
+
+type AttendeeChangeResult = Awaited<ReturnType<CalendarApi['changeAttendees']>>;
 
 /**
  * Applies attendee changes by merging against the event's current list.
@@ -182,11 +243,11 @@ export async function changeAttendees(
   eventId: string,
   change: AttendeeChange,
   sendUpdates: SendUpdates,
-): Promise<{ event: EventSummary; added: string[]; removed: string[]; madeOptional: string[]; unchanged: number }> {
+  accountEmail: string,
+): Promise<AttendeeChangeResult> {
   const current = await cal.events.get({ calendarId, eventId });
   const existing = current.data.attendees ?? [];
 
-  const norm = (e: string) => e.trim().toLowerCase();
   let next: calendar_v3.Schema$EventAttendee[];
   const added: string[] = [];
   const removed: string[] = [];
@@ -236,19 +297,44 @@ export async function changeAttendees(
     }
   }
 
-  const res = await cal.events.patch({
-    calendarId,
-    eventId,
-    sendUpdates,
-    requestBody: { attendees: next },
-  });
+  let organizer: OrganizerOutcome | undefined;
+  if (change.includeOrganizer) {
+    const isMe = (a: calendar_v3.Schema$EventAttendee) =>
+      !!a.self || norm(a.email ?? '') === norm(accountEmail);
+    if (!current.data.organizer?.self) {
+      organizer = { added: false, note: `Not added: ${accountEmail} does not organise this event.` };
+    } else if (next.some(isMe)) {
+      organizer = { added: false, note: `${accountEmail} is already on the guest list.` };
+    } else {
+      // A replacement that dropped the organiser gets its old entry back, RSVP and all.
+      const previous = existing.find(isMe);
+      if (previous) removed.splice(removed.indexOf(previous.email ?? ''), 1);
+      next.unshift(previous ?? { email: accountEmail, responseStatus: 'accepted' });
+      organizer = { added: true, note: `Added ${accountEmail} as a guest (accepted).` };
+    }
+  }
+
+  // A repair that turns out to have nothing to repair is not written: with
+  // sendUpdates "all" Google would email every guest about no change at all.
+  const unchangedList =
+    !!organizer && !organizer.added &&
+    !change.replace && !added.length && !removed.length && !madeOptional.length;
+  const res = unchangedList
+    ? current
+    : await cal.events.patch({
+        calendarId,
+        eventId,
+        sendUpdates,
+        requestBody: { attendees: next },
+      });
 
   return {
     event: toEventSummary(res.data),
     added,
     removed,
     madeOptional,
-    unchanged: next.length - added.length,
+    unchanged: next.length - added.length - (organizer?.added ? 1 : 0),
+    ...(organizer ? { organizer } : {}),
   };
 }
 
@@ -397,7 +483,7 @@ export function googleCalendarApi(cal: calendar_v3.Calendar, accountEmail: strin
     listEvents: (params) => listEvents(cal, params),
     getEvent: (calendarId, eventId) => getEvent(cal, calendarId, eventId),
     createEvent: (calendarId, input, sendUpdates) =>
-      createEvent(cal, calendarId, input, sendUpdates),
+      createEvent(cal, calendarId, input, sendUpdates, accountEmail),
     updateEvent: (calendarId, eventId, input, sendUpdates) =>
       updateEvent(cal, calendarId, eventId, input, sendUpdates),
     deleteEvent: (calendarId, eventId, sendUpdates) =>
@@ -405,7 +491,7 @@ export function googleCalendarApi(cal: calendar_v3.Calendar, accountEmail: strin
     respondToEvent: (calendarId, eventId, response, comment) =>
       respondToEvent(cal, calendarId, eventId, response, comment),
     changeAttendees: (calendarId, eventId, change, sendUpdates) =>
-      changeAttendees(cal, calendarId, eventId, change, sendUpdates),
+      changeAttendees(cal, calendarId, eventId, change, sendUpdates, accountEmail),
     freeBusy: (calendarIds, timeMin, timeMax) => freeBusy(cal, calendarIds, timeMin, timeMax),
     findRoomsInHistory: (daysBack, daysForward) =>
       findRoomsInHistory(cal, daysBack, daysForward),
