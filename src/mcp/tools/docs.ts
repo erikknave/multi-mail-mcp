@@ -147,7 +147,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     },
     async ({ documentId, tabId, structure, maxChars, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const doc = await getDocument(docs, documentId);
         const tabs = flattenTabs(doc);
@@ -243,7 +243,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     },
     async ({ documentId, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const doc = await getDocument(docs, documentId);
         return ok({
@@ -274,7 +274,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     },
     async ({ documentId, objectId, tabId, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const { docs, auth } = await docsClientWithAuth(acc);
         const img = await fetchDocImage(docs, auth, documentId, objectId, tabId);
         const meta = {
@@ -326,7 +326,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async ({ documentId, text, format, tabId, requiredRevisionId, account }) =>
       guard(async () => {
         const blocks = blocksFrom(text, format);
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const res = await appendBlocks(docs, documentId, blocks, { tabId, requiredRevisionId });
         return ok({ appended: true, account: acc.email, documentId, ...res });
@@ -361,7 +361,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
         if (/\n/.test(text)) {
           throw new ServiceError('A heading is one line; it cannot contain a newline.');
         }
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const blocks: Block[] = [{ kind: 'heading', level, text, spans: [] }];
         const res = await appendBlocks(docs, documentId, blocks, { tabId, requiredRevisionId });
@@ -405,7 +405,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
       guard(async () => {
         if (args.anchor === '') throw new ServiceError('The anchor text cannot be empty.');
         const blocks = blocksFrom(args.text, args.format);
-        const acc = resolveAccount(user, args.account);
+        const acc = resolveAccount(user, args.account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const res = await insertAtAnchor(docs, args.documentId, args.anchor, blocks, {
           position: args.position,
@@ -444,7 +444,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async (args) =>
       guard(async () => {
         if (args.find === '') throw new ServiceError('The text to find cannot be empty.');
-        const acc = resolveAccount(user, args.account);
+        const acc = resolveAccount(user, args.account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const res = await deleteText(docs, args.documentId, args.find, {
           mode: args.mode,
@@ -481,7 +481,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async ({ documentId, find, replace, matchCase, tabId, requiredRevisionId, account }) =>
       guard(async () => {
         if (find === '') throw new ServiceError('The text to find cannot be empty.');
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const res = await replaceText(docs, documentId, find, replace, matchCase, {
           tabId,
@@ -553,7 +553,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async (args) =>
       guard(async () => {
         if (args.find === '') throw new ServiceError('The text to find cannot be empty.');
-        const acc = resolveAccount(user, args.account);
+        const acc = resolveAccount(user, args.account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const res = await asServiceError(() =>
           formatText(
@@ -601,7 +601,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async ({ documentId, title, parentTabId, index, text, format, requiredRevisionId, account }) =>
       guard(async () => {
         const blocks = text ? blocksFrom(text, format) : null;
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const tab = await addTab(docs, documentId, { title, parentTabId, index, requiredRevisionId });
         const revisionId = blocks
@@ -638,7 +638,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async ({ title, text, format, account }) =>
       guard(async () => {
         const blocks = text ? blocksFrom(text, format) : undefined;
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const docs = await docsClient(acc);
         const doc = await createDoc(docs, title, blocks);
         return ok({
@@ -673,7 +673,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     },
     async ({ documentId, includeResolved, limit, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const drive = await driveClient(acc);
         const { comments, more } = await listComments(drive, documentId, includeResolved, limit);
         return ok({
@@ -706,7 +706,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async ({ documentId, content, quotedText, account }) =>
       guard(async () => {
         if (content.trim() === '') throw new ServiceError('The comment cannot be empty.');
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const drive = await driveClient(acc);
         const comment = await addComment(drive, documentId, content, quotedText);
         return ok({ created: true, account: acc.email, documentId, comment });
@@ -730,7 +730,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     async ({ documentId, commentId, content, resolve, account }) =>
       guard(async () => {
         if (content.trim() === '') throw new ServiceError('The reply cannot be empty.');
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const drive = await driveClient(acc);
         const reply = await replyToComment(
           drive,
@@ -759,7 +759,7 @@ export function registerDocsTools(server: McpServer, user: User): void {
     },
     async ({ documentId, commentId, note, reopen, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const drive = await driveClient(acc);
         const action = reopen ? 'reopen' : 'resolve';
         const reply = await replyToComment(drive, documentId, commentId, note ?? '', action);

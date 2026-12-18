@@ -65,7 +65,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
         return ok({ account: acc.email, ...info, tabCount: info.tabs.length });
@@ -99,7 +99,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, sourceTab, newName, position, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
 
@@ -150,7 +150,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, name, rows, columns, position, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const tab = await addTab(sheets, spreadsheetId, name, { rows, columns, index: position });
         return ok({ created: true, account: acc.email, tab });
@@ -172,7 +172,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, tab, newName, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
         const target = findTab(info, asTabRef(tab));
@@ -194,7 +194,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, tab, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
 
@@ -228,7 +228,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, tab, position, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
         const target = findTab(info, asTabRef(tab));
@@ -266,7 +266,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, range, formulas, unformatted, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const result = await readRange(sheets, spreadsheetId, range, { formulas, unformatted });
         return ok({
@@ -305,7 +305,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     async ({ spreadsheetId, range, values, raw, account }) =>
       guard(async () => {
         if (values.length === 0) throw new ServiceError('No values were supplied.');
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const result = await writeRange(
           sheets,
@@ -337,7 +337,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     async ({ spreadsheetId, range, values, raw, account }) =>
       guard(async () => {
         if (values.length === 0) throw new ServiceError('No values were supplied.');
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const result = await appendRows(
           sheets,
@@ -366,7 +366,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, range, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const cleared = await clearRange(sheets, spreadsheetId, range);
         return ok({
@@ -417,7 +417,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async (args) =>
       guard(async () => {
-        const acc = resolveAccount(user, args.account);
+        const acc = resolveAccount(user, args.account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, args.spreadsheetId);
 
@@ -481,7 +481,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ spreadsheetId, tab, firstColumn, lastColumn, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
         const target = findTab(info, asTabRef(tab));
@@ -521,7 +521,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
           throw new ServiceError('Nothing to do: give freezeRows, freezeColumns or mergeRange.');
         }
 
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await getSpreadsheet(sheets, spreadsheetId);
         const target = findTab(info, asTabRef(tab));
@@ -587,7 +587,7 @@ export function registerSheetsTools(server: McpServer, user: User): void {
     },
     async ({ title, tabs, account }) =>
       guard(async () => {
-        const acc = resolveAccount(user, account);
+        const acc = resolveAccount(user, account, { capability: 'docs' });
         const sheets = await sheetsClient(acc);
         const info = await createSpreadsheet(sheets, title, tabs ?? []);
         return ok({ created: true, account: acc.email, ...info });

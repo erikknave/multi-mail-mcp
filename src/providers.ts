@@ -5,7 +5,7 @@
  * — or, for Slack, a chat workspace membership — is hosted, which is a
  * separate question from how the user gets into this service.
  */
-export type Provider = 'google' | 'microsoft' | 'slack';
+export type Provider = 'google' | 'microsoft' | 'microsoft_personal' | 'slack';
 
 /**
  * The order is load-bearing: requireCapability names its refusal after the
@@ -13,15 +13,26 @@ export type Provider = 'google' | 'microsoft' | 'slack';
  * chat says "Teams chat", not "Google Chat" (which this server does not
  * implement).
  */
-export const PROVIDERS: readonly Provider[] = ['google', 'microsoft', 'slack'] as const;
+export const PROVIDERS: readonly Provider[] = [
+  'google',
+  'microsoft',
+  'microsoft_personal',
+  'slack',
+] as const;
 
 export function isProvider(value: string): value is Provider {
-  return value === 'google' || value === 'microsoft' || value === 'slack';
+  return (PROVIDERS as readonly string[]).includes(value);
+}
+
+/** Both kinds of Microsoft account speak Graph and share its quirks. */
+export function isMicrosoft(provider: Provider): provider is 'microsoft' | 'microsoft_personal' {
+  return provider === 'microsoft' || provider === 'microsoft_personal';
 }
 
 const LABELS: Record<Provider, string> = {
   google: 'Google',
   microsoft: 'Microsoft',
+  microsoft_personal: 'Microsoft (personal)',
   slack: 'Slack',
 };
 
@@ -33,7 +44,8 @@ export function providerLabel(provider: Provider): string {
 const CAPABILITY_NAMES: Record<string, Partial<Record<Provider, string>>> = {
   gmail: { google: 'Gmail', microsoft: 'Outlook mail' },
   calendar: { google: 'Google Calendar', microsoft: 'Outlook calendar' },
-  drive: { google: 'Google Drive', microsoft: 'OneDrive' },
+  drive: { google: 'Google Drive', microsoft: 'OneDrive', microsoft_personal: 'OneDrive' },
+  docs: { google: 'Google Docs and Sheets' },
   chat: { google: 'Google Chat', microsoft: 'Teams chat', slack: 'Slack' },
 };
 

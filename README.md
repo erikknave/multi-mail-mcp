@@ -141,15 +141,15 @@ In **Azure Portal → Microsoft Entra ID → App registrations → New registrat
 
 1. **Supported account types** — *Accounts in any organizational directory
    (multitenant)* to allow any work or school tenant. Use a single tenant id in
-   `MICROSOFT_AUTHORITY` to restrict it to your own, or `common` to also allow
-   personal outlook.com accounts.
+   `MICROSOFT_AUTHORITY` to restrict it to your own. Personal accounts have their
+   own app registration (below).
 2. **Redirect URI** — type *Web*, exactly
    `<PUBLIC_BASE_URL>/oauth/microsoft/callback`.
 3. **Certificates & secrets → New client secret** — copy the *Value*, not the
    Secret ID. It is shown once, and it expires; note the date.
 4. **API permissions → Microsoft Graph → Delegated**: `offline_access`, `openid`,
    `email`, `profile`, `User.Read`, `Mail.ReadWrite`, `Mail.Send`,
-   `Calendars.ReadWrite`, `Chat.ReadWrite`, `Chat.Create`. Then
+   `Calendars.ReadWrite`, `Chat.ReadWrite`, `Chat.Create`, `Files.ReadWrite.All`. Then
    **Grant admin consent** —
    depending on the tenant's settings an ordinary user may not be able to
    consent alone.
@@ -168,6 +168,36 @@ is separate so sending is its own explicit grant. `Chat.ReadWrite` authorises
 reading and posting in the chats the user belongs to, and `Chat.Create` starting
 new ones — `ChatMessage.Send` would add nothing, and the *application* chat
 permissions, which are gated and metered by Microsoft, are not used at all.
+
+### Personal Microsoft accounts (OneDrive only)
+
+A personal Microsoft account — outlook.com, or a Microsoft account signed in with
+any other address — connects through a **second app registration**, so the work
+app and everyone already connected through it are untouched:
+
+1. **Supported account types** — *Personal Microsoft accounts only*.
+2. **Redirect URI** — type *Web*, exactly
+   `<PUBLIC_BASE_URL>/oauth/microsoft-personal/callback`.
+3. A client secret, into `MICROSOFT_PERSONAL_CLIENT_ID` /
+   `MICROSOFT_PERSONAL_CLIENT_SECRET`.
+4. **API permissions → Microsoft Graph → Delegated**: `offline_access`,
+   `User.Read`, `Files.ReadWrite.All`. Admin consent does not exist for personal
+   accounts; each person approves when connecting.
+
+The dashboard then offers *Connect personal OneDrive*. Such an account has the
+`drive` capability and nothing else: a Microsoft account signed in with a
+non-Microsoft address has no Outlook mailbox, and Teams chat does not exist for
+personal accounts. Its provider is `microsoft_personal`.
+
+**One address, two services.** The same address can be a Google mailbox and a
+personal OneDrive. Tools that both can serve then ask for `provider:address`
+(`microsoft_personal:erik@example.com`) instead of guessing, and `list_accounts`
+and search results give the account in that form wherever it is ambiguous.
+
+**Refreshes ask only for what was granted.** A refresh requests the scopes the
+account consented to, not the app's current list — otherwise adding a
+permission to the app would turn every account connected before it into a
+consent error.
 
 ### What differs from Google
 
@@ -267,9 +297,8 @@ Two things it deliberately does not do:
   and an access token is always for exactly one tenant. Reaching them means
   connecting that tenant as its own account, with its own consent.
 - **Downloading chat attachments.** Files posted in a chat live in the sender's
-  OneDrive or a SharePoint site, and the server holds no file permissions for
-  Microsoft accounts. Attachments come back as a name and a link to hand to the
-  user.
+  OneDrive or a SharePoint site. Attachments come back as a name and a link to
+  hand to the user.
 
 Everyone in a chat is checked against the connected account's own tenant, and
 anyone outside it is flagged — as is anyone whose tenant cannot be determined,
@@ -342,14 +371,15 @@ channels.
 
 ## Tools
 
-Mail, calendar and account tools work with both providers. Drive, Sheets and Docs
-are Google-only; chat works on Microsoft (Teams) and Slack.
+Mail, calendar and account tools work with both providers. The Drive tools work
+on Google Drive and OneDrive (work and personal); Sheets and Docs are
+Google-only; chat works on Microsoft (Teams) and Slack.
 
 **Only the tools your accounts can use are registered.** A tool that could
 only ever answer "not available for this account" is not worth the context it
 costs to describe, and a shorter list is one a model chooses from more
-accurately. So the Drive, Sheets and Docs tools appear once a Google mailbox is
-connected, the chat tools once a Microsoft or Slack one is, and a user with
+accurately. So the Drive tools appear once an account with a drive is connected,
+the Sheets and Docs tools once a Google mailbox is, the chat tools once a Microsoft or Slack one is, and a user with
 nothing connected sees only the three account tools — which is what tells them
 to connect an account. In tokens, the full surface is around 22k (70 tools); a
 Microsoft-only user sees about 8.7k, and a user with no mailboxes about 0.8k.
@@ -405,18 +435,35 @@ returns headers but not the MIME part tree, so any such field could only ever be
 wrong. Filter with the `has:attachment` operator in the query instead — it runs
 server-side and costs nothing.
 
-### Drive
+### Drive (Google Drive and OneDrive)
 
-Drive search uses **Drive query syntax**, which is not Gmail's:
+The Drive tools work through one interface, `FilesApi` (`src/files/types.ts`),
+implemented by `google/drive.ts` and `microsoft/files.ts`. `search_drive` takes
+plain parameters that mean the same on both — `name` (words in the name),
+`text` (name or content), `type` (folder, document, spreadsheet, presentation,
+pdf, image, text), `modifiedAfter`, `folderId` — and searches every account with
+a drive at once. Google's raw **Drive query syntax** is still accepted in
+`query`, for Google only:
 
 ```
 name contains 'invoice' and mimeType = 'application/pdf'
-fullText contains 'quarterly report'
-modifiedTime > '2026-01-01T00:00:00'
-'<folderId>' in parents
+'me' in owners
 ```
 
-Three behaviours worth knowing:
+On OneDrive, Graph's search matches name, metadata and content in one go; a
+name-only search, a type or a date is a filter applied to what it returns, so
+the server asks for more than the limit to leave enough after filtering. Graph
+can return one item twice; results are unique by id. Results carry a readable
+`path` on OneDrive and a `version` everywhere, which `write_drive_file` takes as
+`requiredVersion` to refuse overwriting a file someone changed since it was read.
+
+`read_drive_file` reads **Word, Excel, PowerPoint and PDF files as text** in
+either drive (`src/files/extract.ts`: mammoth for .docx, the sheet and slide XML
+for .xlsx/.pptx, unpdf for PDF). Excel comes back as CSV per sheet with cached
+formula results, PowerPoint per slide with speaker notes, PDF per page; a PDF
+without a text layer says it is probably a scan.
+
+Behaviours worth knowing:
 
 - **Google Docs, Sheets and Slides hold no bytes.** They are exported on the
   way out — to Markdown, CSV and plain text when read as text, and to .docx,
@@ -426,8 +473,14 @@ Three behaviours worth knowing:
 - **Shared drives are included.** Every call opts in explicitly; without that
   the API quietly pretends team-drive content does not exist and a search
   returns a confident, wrong "no results".
-- **Nothing is deleted permanently.** `trash_drive_file` bins the file, Drive
-  keeps it 30 days, and `restore_drive_file` brings it back.
+- **Nothing is deleted permanently.** `trash_drive_file` bins the file (OneDrive:
+  the recycle bin), kept about 30 days, and `restore_drive_file` brings it back —
+  except on OneDrive for work, where Graph does not allow it and the tool says to
+  restore on the web.
+- **OneDrive differences.** Uploads never overwrite a taken name (OneDrive adds
+  " 1"); copying is asynchronous and the tool waits for it; an Office file can be
+  converted to PDF on download (`exportAs: "application/pdf"`), nothing else;
+  there is no commenter role when sharing.
 
 Sharing is deliberately limited: files can be shared with **named people only**.
 The server cannot create "anyone with the link" access, because a mistakenly
@@ -677,7 +730,8 @@ All settings live in `.env` (see `.env.example`). The ones that matter:
 | `PUBLIC_BASE_URL` | Public origin. Used to build the OAuth redirect and every signed URL. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | OAuth client, type *Web application*. |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | Entra ID app registration. Blank disables Microsoft mailboxes. |
-| `MICROSOFT_AUTHORITY` | `organizations` (default), a tenant id, or `common` to allow personal accounts. |
+| `MICROSOFT_AUTHORITY` | `organizations` (default) or a tenant id. Personal accounts use their own app registration. |
+| `MICROSOFT_PERSONAL_CLIENT_ID` / `MICROSOFT_PERSONAL_CLIENT_SECRET` | Personal-accounts app registration (OneDrive only). Blank disables it. |
 | `SLACK_CLIENT_ID` / `SLACK_CLIENT_SECRET` | Slack app credentials. Blank disables Slack chat. |
 | `ALLOWED_LOGIN_EMAILS` | Comma-separated addresses allowed to create a user. |
 | `ENCRYPTION_KEY` | 32 random bytes, base64. Encrypts refresh tokens at rest. |
@@ -685,8 +739,8 @@ All settings live in `.env` (see `.env.example`). The ones that matter:
 | `MAX_UPLOAD_BYTES` | Attachment size cap, default 25 MB (Gmail's own ceiling). |
 
 The redirect URIs must match exactly: `<PUBLIC_BASE_URL>/oauth/google/callback`
-in Google Cloud Console, `<PUBLIC_BASE_URL>/oauth/microsoft/callback` in
-Entra ID, and `<PUBLIC_BASE_URL>/oauth/slack/callback` in the Slack app's
+in Google Cloud Console, `<PUBLIC_BASE_URL>/oauth/microsoft/callback` and
+`<PUBLIC_BASE_URL>/oauth/microsoft-personal/callback` in Entra ID, and `<PUBLIC_BASE_URL>/oauth/slack/callback` in the Slack app's
 OAuth & Permissions.
 
 **Rotating `ENCRYPTION_KEY` or `URL_SIGNING_SECRET` invalidates existing data**:

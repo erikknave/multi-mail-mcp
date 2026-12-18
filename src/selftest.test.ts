@@ -1883,21 +1883,31 @@ test('a Google scope never satisfies a Microsoft account, or the reverse', async
   assert.equal(hasCapability(confused, 'gmail'), false);
 });
 
-test('Drive against a Microsoft mailbox is unsupported, not a missing permission', async () => {
+test('Google Docs against a Microsoft mailbox is unsupported, not a missing permission', async () => {
   const { requireCapability } = await import('./oauth/capabilities.js');
   const { ScopeMissingError, UnsupportedForProviderError } = await import('./oauth/errors.js');
 
-  const account = microsoftAccount('https://graph.microsoft.com/Mail.ReadWrite');
+  const account = microsoftAccount('https://graph.microsoft.com/Files.ReadWrite.All');
 
   assert.throws(
-    () => requireCapability(account, 'drive'),
+    () => requireCapability(account, 'docs'),
     (err: unknown) => {
       // The distinction matters: a ScopeMissingError sends the user off to
-      // re-consent, which could never make OneDrive appear behind these tools.
+      // re-consent, which could never make Google Docs appear for OneDrive.
       assert.ok(err instanceof UnsupportedForProviderError);
       assert.ok(!(err instanceof ScopeMissingError));
       return true;
     },
+  );
+});
+
+test('a Microsoft mailbox connected before OneDrive is asked to extend its grant', async () => {
+  const { requireCapability } = await import('./oauth/capabilities.js');
+  const { ScopeMissingError } = await import('./oauth/errors.js');
+
+  assert.throws(
+    () => requireCapability(microsoftAccount('https://graph.microsoft.com/Mail.ReadWrite'), 'drive'),
+    (err: unknown) => err instanceof ScopeMissingError,
   );
 });
 
@@ -2147,6 +2157,7 @@ test('each account reports only the capabilities it really has', async () => {
     'gmail',
     'calendar',
     'drive',
+    'docs',
   ]);
 
   assert.deepEqual(
@@ -2157,7 +2168,26 @@ test('each account reports only the capabilities it really has', async () => {
       ),
     ),
     ['gmail', 'calendar', 'chat'],
-    'a Microsoft account must never claim drive, whatever it granted',
+    'a Microsoft account connected before OneDrive must not claim drive',
+  );
+
+  assert.deepEqual(
+    capabilitiesOf(
+      microsoftAccount(
+        'https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Files.ReadWrite.All',
+      ),
+    ),
+    ['gmail', 'drive'],
+    'OneDrive is drive; Google Docs and Sheets never apply to Microsoft',
+  );
+
+  // A personal account is files only, whatever else the grant happens to list.
+  assert.deepEqual(
+    capabilitiesOf({
+      ...microsoftAccount('Files.ReadWrite.All Mail.ReadWrite User.Read'),
+      provider: 'microsoft_personal' as const,
+    }),
+    ['drive'],
   );
 });
 
@@ -3275,4 +3305,205 @@ test('a Slack failure is reported as a Slack API call, not a Google one', async 
     throw new SlackApiError(500, 'internal_error', 'Slack conversations.list failed: internal_error');
   });
   assert.match(result.content[0]!.type === 'text' ? result.content[0]!.text : '', /Slack API call failed/);
+});
+
+/* ------------------------------------------------------------------ *
+ * Files: Google Drive and OneDrive behind one interface
+ * ------------------------------------------------------------------ */
+
+test('plain search parameters become a Drive query, escaped', async () => {
+  const { buildDriveQuery } = await import('./google/drive.js');
+
+  assert.equal(
+    buildDriveQuery({ name: "Erik's avtal", type: 'pdf', modifiedAfter: '2024-01-01' }),
+    "name contains 'Erik\\'s avtal' and mimeType = 'application/pdf' and " +
+      "modifiedTime > '2024-01-01T00:00:00'",
+  );
+  assert.equal(
+    buildDriveQuery({ rawQuery: "'me' in owners", text: 'centigo', folderId: 'abc' }),
+    "('me' in owners) and fullText contains 'centigo' and 'abc' in parents",
+  );
+  assert.equal(buildDriveQuery({}), '');
+});
+
+test('a OneDrive item becomes a summary with a readable path and a version', async () => {
+  const { toFileSummary } = await import('./microsoft/files.js');
+
+  const f = toFileSummary({
+    id: '7A3!123',
+    name: '191206 Analys Centigo rapporter',
+    folder: { childCount: 3 },
+    eTag: '"{ABC},4"',
+    lastModifiedDateTime: '2022-09-28T10:00:00Z',
+    parentReference: { id: '7A3!9', driveId: '7a3', path: '/drive/root:/wk%20centigo/wk_pre%20202008' },
+  });
+  assert.equal(f.kind, 'folder');
+  assert.equal(f.path, '/wk centigo/wk_pre 202008/191206 Analys Centigo rapporter');
+  assert.equal(f.version, '"{ABC},4"');
+  assert.deepEqual(f.parents, ['7A3!9']);
+
+  const top = toFileSummary({ id: 'x', name: 'MoE', folder: {}, parentReference: { path: '/drive/root:' } });
+  assert.equal(top.path, '/MoE');
+
+  const docx = toFileSummary({
+    id: 'y',
+    name: 'Avtal.docx',
+    size: 1234,
+    file: { mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  });
+  assert.equal(docx.kind, 'file');
+  assert.equal(docx.sizeBytes, 1234);
+  assert.equal(docx.path, null, 'search results without a parent path say so rather than guess');
+});
+
+test('a file shared from another drive is addressed through that drive', async () => {
+  const { toFileSummary, itemPath } = await import('./microsoft/files.js');
+
+  const f = toFileSummary({
+    id: 'local',
+    name: 'Shared plan.xlsx',
+    remoteItem: { id: 'REMOTE!7', parentReference: { driveId: 'b!xyz' }, file: { mimeType: 'text/csv' } },
+  });
+  assert.equal(f.id, 'drives/b!xyz/items/REMOTE!7');
+  assert.equal(f.inSharedDrive, true);
+  assert.equal(itemPath(f.id), '/drives/b!xyz/items/REMOTE!7');
+  assert.equal(itemPath('root'), '/me/drive/root');
+  assert.equal(itemPath('7A3!123'), '/me/drive/items/7A3!123');
+});
+
+test('OneDrive results are filtered on name, type and date after Graph searches', async () => {
+  const { toFileSummary, filterResults } = await import('./microsoft/files.js');
+  const item = (name: string, modified: string, folder = false) =>
+    toFileSummary({ id: name, name, lastModifiedDateTime: modified, ...(folder ? { folder: {} } : { file: { mimeType: 'application/octet-stream' } }) });
+
+  const files = [
+    item('131207 Anställningsavtal Centigo', '2013-12-07T00:00:00Z', true),
+    item('Centigo offert Lantmännen.pptx', '2017-10-05T00:00:00Z'),
+    item('Lucia QA review.pptx', '2017-11-21T00:00:00Z'),
+    item('Avtal.pdf', '2022-09-28T00:00:00Z'),
+  ];
+
+  const names = (r: typeof files) => r.map((f) => f.name);
+  assert.deepEqual(
+    names(filterResults(files, { name: 'centigo', limit: 10, includeTrashed: false })),
+    ['131207 Anställningsavtal Centigo', 'Centigo offert Lantmännen.pptx'],
+    'name means the name: the QA review only mentions the word inside',
+  );
+  assert.deepEqual(
+    names(filterResults(files, { name: 'anstallningsavtal', limit: 10, includeTrashed: false })),
+    ['131207 Anställningsavtal Centigo'],
+    'diacritics fold, so an agent typing without å/ä/ö still finds it',
+  );
+  assert.deepEqual(
+    names(filterResults(files, { type: 'presentation', limit: 10, includeTrashed: false })),
+    ['Centigo offert Lantmännen.pptx', 'Lucia QA review.pptx'],
+  );
+  assert.deepEqual(
+    names(filterResults(files, { type: 'folder', modifiedAfter: '2010-01-01', limit: 10, includeTrashed: false })),
+    ['131207 Anställningsavtal Centigo'],
+  );
+  assert.deepEqual(
+    names(filterResults(files, { modifiedAfter: '2020-01-01', limit: 10, includeTrashed: false })),
+    ['Avtal.pdf'],
+  );
+  assert.deepEqual(
+    names(filterResults([files[3]!, files[3]!], { limit: 10, includeTrashed: false })),
+    ['Avtal.pdf'],
+    'Graph can return one item twice; it is listed once',
+  );
+});
+
+test('a OneDrive search term is quoted for the OData function', async () => {
+  const { searchSegment } = await import('./microsoft/files.js');
+  assert.equal(searchSegment("Erik's"), "search(q='Erik''s')");
+  assert.equal(searchSegment('wk centigo'), "search(q='wk%20centigo')");
+});
+
+test('an OneDrive permission maps onto the Drive vocabulary', async () => {
+  const { toPermission } = await import('./microsoft/files.js');
+  assert.deepEqual(
+    toPermission({ id: 'p1', roles: ['write'], grantedToV2: { user: { email: 'anna@x.se' } } }),
+    { id: 'p1', type: 'user', role: 'writer', emailAddress: 'anna@x.se', domain: null, isPublic: false },
+  );
+  assert.equal(toPermission({ id: 'p2', roles: ['read'], link: { scope: 'anonymous' } }).isPublic, true);
+});
+
+test('provider:address names one row; a bare address stays a bare address', async () => {
+  const { splitAccountName } = await import('./service.js');
+  assert.deepEqual(splitAccountName('microsoft_personal:erik@knave.se'), {
+    provider: 'microsoft_personal',
+    address: 'erik@knave.se',
+  });
+  assert.deepEqual(splitAccountName('erik@knave.se'), { provider: null, address: 'erik@knave.se' });
+  assert.deepEqual(splitAccountName('nonsense:erik@knave.se'), {
+    provider: null,
+    address: 'nonsense:erik@knave.se',
+  });
+});
+
+test('a refresh asks only for what the account was granted', async () => {
+  const { refreshScopes } = await import('./microsoft/oauth.js');
+  // An account connected before Files.ReadWrite.All existed must not have it
+  // requested on refresh: Microsoft may answer with a consent error.
+  assert.equal(
+    refreshScopes({ scopes: 'https://graph.microsoft.com/Mail.ReadWrite Calendars.ReadWrite' }),
+    'offline_access Mail.ReadWrite Calendars.ReadWrite',
+  );
+});
+
+test('every Microsoft app requests what its capabilities need, and offline_access', async () => {
+  const { GRAPH_PERSONAL_SCOPES, GRAPH_PERSONAL_SCOPE_FOR } = await import('./config.js');
+  for (const scope of Object.values(GRAPH_PERSONAL_SCOPE_FOR)) {
+    if (scope) assert.ok((GRAPH_PERSONAL_SCOPES as readonly string[]).includes(scope));
+  }
+  assert.ok((GRAPH_PERSONAL_SCOPES as readonly string[]).includes('offline_access'));
+});
+
+test('an Excel workbook reads as CSV per sheet, shared strings resolved', async () => {
+  const { default: JSZip } = await import('jszip');
+  const { xlsxToCsv } = await import('./files/extract.js');
+
+  const zip = new JSZip();
+  zip.file(
+    'xl/workbook.xml',
+    '<workbook><sheets><sheet name="Budget &amp; utfall" sheetId="1" r:id="rId1"/></sheets></workbook>',
+  );
+  zip.file(
+    'xl/_rels/workbook.xml.rels',
+    '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+  );
+  zip.file('xl/sharedStrings.xml', '<sst><si><t>Kund</t></si><si><t>Lantmännen, QA</t></si></sst>');
+  zip.file(
+    'xl/worksheets/sheet1.xml',
+    '<worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>2017</v></c></row>' +
+      '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="inlineStr"><is><t>ok</t></is></c></row>' +
+      '</sheetData></worksheet>',
+  );
+  const csv = await xlsxToCsv(await zip.generateAsync({ type: 'nodebuffer' }));
+  assert.equal(csv, '=== Sheet: Budget & utfall ===\nKund,,2017\n"Lantmännen, QA",ok');
+});
+
+test('a PowerPoint reads slide by slide, in number order, with notes', async () => {
+  const { default: JSZip } = await import('jszip');
+  const { pptxToText } = await import('./files/extract.js');
+
+  const slide = (text: string) => `<p:sld><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:sld>`;
+  const zip = new JSZip();
+  zip.file('ppt/slides/slide1.xml', slide('Lucia QA'));
+  zip.file('ppt/slides/slide2.xml', slide('Scope &amp; plan'));
+  zip.file('ppt/slides/slide10.xml', slide('Tack'));
+  zip.file('ppt/notesSlides/notesSlide2.xml', '<p:notes><a:p><a:r><a:t>Säg detta</a:t></a:r></a:p><a:p><a:r><a:t>2</a:t></a:r></a:p></p:notes>');
+  const text = await pptxToText(await zip.generateAsync({ type: 'nodebuffer' }));
+  assert.equal(
+    text,
+    '--- Slide 1 ---\nLucia QA\n\n--- Slide 2 ---\nScope & plan\n[notes] Säg detta\n\n--- Slide 3 ---\nTack',
+  );
+});
+
+test('office files and PDFs are recognised by type or by name', async () => {
+  const { extractableKind } = await import('./files/extract.js');
+  assert.equal(extractableKind('application/octet-stream', 'Avtal.DOCX'), 'docx');
+  assert.equal(extractableKind('application/pdf', 'x'), 'pdf');
+  assert.equal(extractableKind('image/png', 'bild.png'), null);
 });

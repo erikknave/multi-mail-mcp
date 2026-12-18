@@ -11,6 +11,7 @@ import {
   exchangeCode as exchangeMicrosoftCode,
   microsoftEnabled,
   parseOAuthState as parseMicrosoftState,
+  type MicrosoftApp,
 } from '../microsoft/oauth.js';
 import {
   exchangeCode as exchangeSlackCode,
@@ -274,8 +275,8 @@ oauthRoutes.get('/oauth/google/callback', async (c) => {
  * established in the state — and, unless the state is a signed re-auth link, an
  * active session for that same user. There is no path here that creates a user.
  */
-oauthRoutes.get('/oauth/microsoft/callback', async (c) => {
-  if (!microsoftEnabled()) {
+async function handleMicrosoftCallback(c: Context, app: MicrosoftApp): Promise<Response> {
+  if (!microsoftEnabled(app)) {
     return c.html(
       messagePage(
         'Not configured',
@@ -310,7 +311,7 @@ oauthRoutes.get('/oauth/microsoft/callback', async (c) => {
     );
   }
 
-  const state = parseMicrosoftState(rawState);
+  const state = parseMicrosoftState(rawState, app);
   if (!state) {
     return c.html(
       messagePage(
@@ -345,7 +346,7 @@ oauthRoutes.get('/oauth/microsoft/callback', async (c) => {
 
   let identity: Identity;
   try {
-    identity = await exchangeMicrosoftCode(code);
+    identity = await exchangeMicrosoftCode(code, app);
   } catch (err) {
     return c.html(
       messagePage(
@@ -376,8 +377,13 @@ oauthRoutes.get('/oauth/microsoft/callback', async (c) => {
     return c.html(messagePage('Unknown user', 'Account not found', 'Please sign in again.', 'err'), 404);
   }
 
-  return storeMailbox(c, user, 'microsoft', identity);
-});
+  return storeMailbox(c, user, app, identity);
+}
+
+oauthRoutes.get('/oauth/microsoft/callback', (c) => handleMicrosoftCallback(c, 'microsoft'));
+oauthRoutes.get('/oauth/microsoft-personal/callback', (c) =>
+  handleMicrosoftCallback(c, 'microsoft_personal'),
+);
 
 /* ------------------------------------------------------------------ *
  * Slack: connect and renew only

@@ -27,9 +27,12 @@ export function registerAccountTools(server: McpServer, user: User): void {
         'Lists every account connected for the current user — Google, Microsoft or Slack — ' +
         'with the `provider` of each. Call this first when you do not know which accounts exist.\n\n' +
         'Each account reports the `capabilities` it actually has, which is what to check ' +
-        'before choosing one: mail and calendar work on both mailbox providers, drive only ' +
-        'on Google, chat on Microsoft and Slack. A capability missing from the list cannot ' +
-        'be used with that account at all.\n\n' +
+        'before choosing one: mail and calendar work on both mailbox providers, drive on ' +
+        'Google and Microsoft (OneDrive, including personal Microsoft accounts), docs ' +
+        '(Sheets and Docs) only on Google, chat on Microsoft and Slack. A capability missing ' +
+        'from the list cannot be used with that account at all. Pass `account` as given ' +
+        'when choosing one: an address connected through two services is given as ' +
+        'provider:address.\n\n' +
         'By default `status` is the LAST KNOWN state, recorded at the previous real call — ' +
         'an account can read "active" and still fail, because a grant can be revoked ' +
         'at any moment without telling us. Pass verify:true to make a real call per mailbox ' +

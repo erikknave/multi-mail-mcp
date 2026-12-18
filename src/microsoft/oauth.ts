@@ -1,5 +1,6 @@
 import {
   config,
+  GRAPH_PERSONAL_SCOPES,
   GRAPH_SCOPES,
   MICROSOFT_AUTHORIZE_ENDPOINT,
   MICROSOFT_TOKEN_ENDPOINT,
@@ -11,23 +12,47 @@ import { ReauthRequiredError } from '../oauth/errors.js';
 import { buildReauthUrl } from '../oauth/links.js';
 import { ServiceError } from '../serviceError.js';
 
+/**
+ * Which app registration an account signs in through: the work app (any
+ * Entra tenant) or the personal-accounts app (files only). They are two
+ * providers to the rest of the server, but one Graph to this module.
+ */
+export type MicrosoftApp = 'microsoft' | 'microsoft_personal';
+
+type MicrosoftAppConfig = NonNullable<typeof config.microsoft>;
+
 /** Fails loudly rather than producing half-configured URLs. */
-export function microsoftConfig(): NonNullable<typeof config.microsoft> {
-  if (!config.microsoft) {
+export function microsoftConfig(app: MicrosoftApp = 'microsoft'): MicrosoftAppConfig {
+  const found = app === 'microsoft' ? config.microsoft : config.microsoftPersonal;
+  if (!found) {
     throw new ServiceError(
-      'Microsoft accounts are not configured on this server. Set MICROSOFT_CLIENT_ID and ' +
-        'MICROSOFT_CLIENT_SECRET (from an Entra ID app registration) and restart.',
+      app === 'microsoft'
+        ? 'Microsoft accounts are not configured on this server. Set MICROSOFT_CLIENT_ID and ' +
+            'MICROSOFT_CLIENT_SECRET (from an Entra ID app registration) and restart.'
+        : 'Personal Microsoft accounts are not configured on this server. Set ' +
+            'MICROSOFT_PERSONAL_CLIENT_ID and MICROSOFT_PERSONAL_CLIENT_SECRET and restart.',
     );
   }
-  return config.microsoft;
+  return found;
 }
 
-export function microsoftEnabled(): boolean {
-  return config.microsoft !== null;
+export function microsoftEnabled(app: MicrosoftApp = 'microsoft'): boolean {
+  return (app === 'microsoft' ? config.microsoft : config.microsoftPersonal) !== null;
 }
+
+/** The scopes an app asks for at consent. */
+export function scopesFor(app: MicrosoftApp): readonly string[] {
+  return app === 'microsoft' ? GRAPH_SCOPES : GRAPH_PERSONAL_SCOPES;
+}
+
+/** Distinct per app, so a state minted for one callback cannot be replayed at the other. */
+const STATE_KIND: Record<MicrosoftApp, string> = {
+  microsoft: 'ms_oauth_state',
+  microsoft_personal: 'msp_oauth_state',
+};
 
 interface MicrosoftOAuthState extends Record<string, unknown> {
-  k: 'ms_oauth_state';
+  k: string;
   exp: number;
   uid: string;
   /** When re-authing an existing account, the callback must return this exact address. */
@@ -42,15 +67,18 @@ interface MicrosoftOAuthState extends Record<string, unknown> {
  * provider's callback must not be replayable at the other's, where the code it
  * accompanies would be exchanged against the wrong client credentials.
  */
-export function buildConsentUrl(params: {
-  userId: string;
-  expectEmail?: string;
-  returnTo?: string;
-}): string {
-  const ms = microsoftConfig();
+export function buildConsentUrl(
+  params: {
+    userId: string;
+    expectEmail?: string;
+    returnTo?: string;
+  },
+  app: MicrosoftApp = 'microsoft',
+): string {
+  const ms = microsoftConfig(app);
 
   const state = signToken({
-    k: 'ms_oauth_state',
+    k: STATE_KIND[app],
     exp: now() + 600,
     uid: params.userId,
     ...(params.expectEmail ? { expectEmail: params.expectEmail } : {}),
@@ -62,7 +90,7 @@ export function buildConsentUrl(params: {
     response_type: 'code',
     redirect_uri: ms.redirectUri,
     response_mode: 'query',
-    scope: GRAPH_SCOPES.join(' '),
+    scope: scopesFor(app).join(' '),
     state,
     // Forces the permission screen every time. Without it a user who already
     // consented is bounced straight back, which is fine for a fresh grant but
@@ -75,8 +103,20 @@ export function buildConsentUrl(params: {
   return `${MICROSOFT_AUTHORIZE_ENDPOINT(ms.authority)}?${query.toString()}`;
 }
 
-export function parseOAuthState(state: string): MicrosoftOAuthState | null {
-  return verifyToken<MicrosoftOAuthState>(state, 'ms_oauth_state');
+/** Consent for a personal Microsoft account, through the files-only app. */
+export function buildPersonalConsentUrl(params: {
+  userId: string;
+  expectEmail?: string;
+  returnTo?: string;
+}): string {
+  return buildConsentUrl(params, 'microsoft_personal');
+}
+
+export function parseOAuthState(
+  state: string,
+  app: MicrosoftApp = 'microsoft',
+): MicrosoftOAuthState | null {
+  return verifyToken<MicrosoftOAuthState>(state, STATE_KIND[app]);
 }
 
 /* ------------------------------------------------------------------ *
@@ -121,8 +161,8 @@ function decodeIdTokenClaims(idToken: string): Record<string, unknown> {
   }
 }
 
-async function postToken(body: Record<string, string>): Promise<TokenResponse> {
-  const ms = microsoftConfig();
+async function postToken(app: MicrosoftApp, body: Record<string, string>): Promise<TokenResponse> {
+  const ms = microsoftConfig(app);
   const res = await fetch(MICROSOFT_TOKEN_ENDPOINT(ms.authority), {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -140,13 +180,16 @@ async function postToken(body: Record<string, string>): Promise<TokenResponse> {
   return parsed;
 }
 
-export async function exchangeCode(code: string): Promise<ExchangedIdentity> {
-  const ms = microsoftConfig();
-  const tokens = await postToken({
+export async function exchangeCode(
+  code: string,
+  app: MicrosoftApp = 'microsoft',
+): Promise<ExchangedIdentity> {
+  const ms = microsoftConfig(app);
+  const tokens = await postToken(app, {
     grant_type: 'authorization_code',
     code,
     redirect_uri: ms.redirectUri,
-    scope: GRAPH_SCOPES.join(' '),
+    scope: scopesFor(app).join(' '),
   });
 
   if (tokens.error || !tokens.access_token) {
@@ -194,8 +237,22 @@ export async function exchangeCode(code: string): Promise<ExchangedIdentity> {
     refreshToken: tokens.refresh_token ?? null,
     accessToken: tokens.access_token,
     accessTokenExpires: now() + (tokens.expires_in ?? 3500),
-    scopes: tokens.scope ?? GRAPH_SCOPES.join(' '),
+    scopes: tokens.scope ?? scopesFor(app).join(' '),
   };
+}
+
+/**
+ * The scopes to ask for when refreshing: the ones this account was actually
+ * granted. Asking for the app's full current list would request permissions
+ * added since the account last consented, which Microsoft can refuse with a
+ * consent error — turning a new feature into a broken mailbox.
+ */
+export function refreshScopes(account: Pick<Account, 'scopes'>): string {
+  const granted = (account.scopes ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((s) => s.split('/').pop() ?? s);
+  return [...new Set(['offline_access', ...granted])].join(' ');
 }
 
 /* ------------------------------------------------------------------ *
@@ -214,6 +271,10 @@ function isFatalTokenError(code: string, description: string): boolean {
   // AADSTS50173 password changed, 700082 refresh token expired,
   // 65001 consent withdrawn, 50076/50079 MFA now required, 700003 revoked.
   return /AADSTS(50173|700082|65001|50076|50079|700003|50058|54005)/.test(description);
+}
+
+function appOf(account: Account): MicrosoftApp {
+  return account.provider === 'microsoft_personal' ? 'microsoft_personal' : 'microsoft';
 }
 
 /** Matches the Google side's window; see google/oauth.ts for why it is this wide. */
@@ -237,10 +298,10 @@ async function refreshAccessToken(
 
   let tokens: TokenResponse;
   try {
-    tokens = await postToken({
+    tokens = await postToken(appOf(account), {
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
-      scope: GRAPH_SCOPES.join(' '),
+      scope: refreshScopes(account),
     });
   } catch (err) {
     return { transient: `network error contacting Microsoft: ${(err as Error).message}` };
@@ -291,7 +352,7 @@ export async function getAccessToken(account: Account): Promise<string> {
     });
     throw new ReauthRequiredError(
       account.email,
-      'microsoft',
+      account.provider,
       buildReauthUrl(account),
       result.fatal,
     );
@@ -336,7 +397,7 @@ export function rethrowAsReauthIfNeeded(err: unknown, account: Account): never {
   ) {
     throw new ReauthRequiredError(
       account.email,
-      'microsoft',
+      account.provider,
       buildReauthUrl(account),
       `${message} — the account needs to grant the newer permissions.`,
     );
@@ -354,7 +415,7 @@ export function rethrowAsReauthIfNeeded(err: unknown, account: Account): never {
       accountId: account.id,
       detail: message,
     });
-    throw new ReauthRequiredError(account.email, 'microsoft', buildReauthUrl(account), message);
+    throw new ReauthRequiredError(account.email, account.provider, buildReauthUrl(account), message);
   }
 
   throw err;

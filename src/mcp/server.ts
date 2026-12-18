@@ -32,7 +32,8 @@ function instructionsFor(user: User, available: Set<Capability>): string {
   const surfaces: string[] = [];
   if (available.has('gmail')) surfaces.push('mail');
   if (available.has('calendar')) surfaces.push('calendars');
-  if (available.has('drive')) surfaces.push('Google Drive, Sheets and Docs');
+  if (available.has('drive')) surfaces.push('files (Google Drive and OneDrive)');
+  if (available.has('docs')) surfaces.push('Google Sheets and Docs');
   if (available.has('chat')) surfaces.push(`chat (${chatProviders.join(' and ')})`);
 
   if (surfaces.length === 0) {
@@ -41,21 +42,24 @@ function instructionsFor(user: User, available: Set<Capability>): string {
       'there is nothing to work with and only the account tools are available.\n\n' +
       'Call `list_accounts` to confirm, then tell the user to open the web UI and connect a ' +
       'Google or Microsoft mailbox, or a Slack account. The rest of the tools appear once ' +
-      'one exists: mail and calendar for either mailbox provider, Drive/Sheets/Docs for ' +
-      'Google, chat for Microsoft and Slack.'
+      'one exists: mail and calendar for either mailbox provider, files for Google Drive and ' +
+      'OneDrive, Sheets/Docs for Google, chat for Microsoft and Slack.'
     );
   }
 
   return (
     `Access to one or more accounts belonging to the signed-in user: mailboxes hosted by ` +
-    `Google (Gmail, Calendar, Drive) or Microsoft (Outlook mail, calendar, Teams chat), ` +
-    `and Slack accounts (chat). ` +
+    `Google (Gmail, Calendar, Drive) or Microsoft (Outlook mail, calendar, OneDrive, Teams ` +
+    `chat), personal Microsoft accounts (OneDrive only), and Slack accounts (chat). ` +
     `Currently available: ${surfaces.join(', ')}.\n\n` +
     'Start with `list_accounts` to see which accounts exist, which provider each is on, ' +
     'what its `capabilities` are, and whether any need re-authentication. Most tools take ' +
     'an optional `account` argument naming the account address; omit it only when exactly ' +
-    'one account could serve the request.\n\n' +
-    'The tool list reflects the accounts connected right now — Drive and Sheets tools ' +
+    'one account could serve the request. When one address is connected through two ' +
+    'services (a Google mailbox and a personal OneDrive, say), name the one you mean as ' +
+    '`provider:address`, e.g. `microsoft_personal:erik@example.com` — results already ' +
+    'give accounts in that form where it matters.\n\n' +
+    'The tool list reflects the accounts connected right now — Sheets and Docs tools ' +
     'exist only while a Google mailbox is connected, chat only while a Microsoft or Slack ' +
     'one is. Connecting an account mid-session may need the client to reconnect before the ' +
     'new tools appear.\n\n' +
@@ -68,13 +72,14 @@ function instructionsFor(user: User, available: Set<Capability>): string {
     'AVAILABLE. That is not a permission problem: no link is given because no consent ' +
     'screen would fix it. Check `capabilities` and use an account that has what you need.\n\n' +
     'Mail search returns compact summaries without bodies — call `get_message` or ' +
-    '`get_thread` for the full text. Drive search uses Drive query syntax, which is not ' +
-    "Gmail's; see the search_drive description.\n\n" +
+    '`get_thread` for the full text. The Drive tools (search_drive, read_drive_file, ' +
+    'list_drive_folder, upload_to_drive …) work on Google Drive and OneDrive alike; ' +
+    'search_drive searches all of them at once with plain parameters (name, text, type).\n\n' +
     'Spreadsheets and Google Docs must be edited with their own tools. Never use ' +
     'write_drive_file on one: it replaces the entire file, destroying every other tab of a ' +
     'workbook. Use write_sheet_range and the Docs tools instead, and duplicate_sheet_tab to ' +
     'copy a tab with its formatting intact.\n\n' +
-    (available.has('drive')
+    (available.has('docs')
       ? 'Google Docs: documents can have several tabs. read_doc reads all of them and ' +
         'returns a revisionId; every write takes an optional tabId and requiredRevisionId ' +
         '(pass the revisionId you read so a concurrent edit by someone else is refused ' +
@@ -123,14 +128,12 @@ export function buildMcpServer(user: User): McpServer {
   // do about a mailbox that needs attention — including when none is connected.
   registerAccountTools(server, user);
 
-  if (available.has('gmail')) {
-    registerMailTools(server, user);
-    // Staging uploads only ever feeds outgoing mail attachments.
-    registerFileTools(server, user);
-  }
+  if (available.has('gmail')) registerMailTools(server, user);
+  // Staged uploads feed outgoing mail attachments and upload_to_drive.
+  if (available.has('gmail') || available.has('drive')) registerFileTools(server, user);
   if (available.has('calendar')) registerCalendarTools(server, user);
-  if (available.has('drive')) {
-    registerDriveTools(server, user);
+  if (available.has('drive')) registerDriveTools(server, user);
+  if (available.has('docs')) {
     registerSheetsTools(server, user);
     registerDocsTools(server, user);
   }

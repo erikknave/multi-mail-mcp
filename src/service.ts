@@ -11,22 +11,24 @@ import { now } from './db/index.js';
 import { accounts, uploads, type Account, type Upload, type User } from './db/repo.js';
 import { calendarFor } from './google/calendar.js';
 import { docsFor } from './google/docs.js';
-import { driveFor } from './google/drive.js';
+import { driveFor, googleFilesApi } from './google/drive.js';
 import { sheetsFor } from './google/sheets.js';
 import { googleMailApi, gmailFor } from './google/gmail.js';
 import { googleCalendarApi } from './google/calendar.js';
 import { graphFor } from './microsoft/graph.js';
 import { microsoftCalendarApi } from './microsoft/calendar.js';
 import { microsoftChatApi } from './microsoft/chat.js';
+import { microsoftFilesApi } from './microsoft/files.js';
 import { microsoftMailApi } from './microsoft/mail.js';
 import { slackChatApi } from './slack/chat.js';
 import { slackWebFor } from './slack/web.js';
 import type { MailApi } from './mail/types.js';
 import type { CalendarApi } from './calendar/types.js';
 import type { ChatApi } from './chat/types.js';
+import type { FilesApi } from './files/types.js';
 import { hasCapability, providerSupports } from './oauth/capabilities.js';
 import type { Capability } from './config.js';
-import { providerLabel, type Provider } from './providers.js';
+import { isMicrosoft, isProvider, providerLabel, type Provider } from './providers.js';
 import {
   buildReauthUrl,
   getAuthorizedClient,
@@ -79,25 +81,55 @@ export function resolveAccount(
     );
   }
 
-  const normalized = email.toLowerCase().trim();
-  let found = all.find((a) => a.email === normalized);
+  // "microsoft_personal:erik@…" names one provider's row outright, for an
+  // address connected through two services that both have the capability.
+  const { provider, address } = splitAccountName(email);
+  const normalized = address.toLowerCase().trim();
+  const matching = all.filter(
+    (a) => a.email === normalized && (!provider || a.provider === provider),
+  );
+  let found = matching[0];
 
-  if (found && opts?.capability) {
-    const capable = all.filter(
-      (a) => a.email === normalized && hasCapability(a, opts.capability!),
-    );
+  if (found && opts?.capability && matching.length > 1) {
+    const capable = matching.filter((a) => hasCapability(a, opts.capability!));
     // Exactly one row with the capability: that is the one that was meant.
-    // Zero or several: leave the first match, whose downstream errors are
-    // precise either way.
+    // Zero: leave the first match, whose downstream errors are precise.
     if (capable.length === 1) found = capable[0];
+    if (capable.length > 1) {
+      throw new ServiceError(
+        `"${email}" is connected through ${capable.map((a) => providerLabel(a.provider)).join(' and ')}, ` +
+          `and both can do this. Name one: ${capable.map(accountName).join(' or ')}.`,
+      );
+    }
   }
 
   if (!found) {
     throw new ServiceError(
-      `"${email}" is not a connected mailbox. Available: ${all.map((a) => a.email).join(', ')}.`,
+      `"${email}" is not a connected mailbox. Available: ${all.map(accountName).join(', ')}.`,
     );
   }
   return found;
+}
+
+/** "provider:address" when given that way, otherwise just the address. */
+export function splitAccountName(name: string): { provider: Provider | null; address: string } {
+  const colon = name.indexOf(':');
+  if (colon > 0) {
+    const prefix = name.slice(0, colon).trim().toLowerCase();
+    if (isProvider(prefix)) return { provider: prefix, address: name.slice(colon + 1) };
+  }
+  return { provider: null, address: name };
+}
+
+/**
+ * How to name an account so it cannot be mistaken for another: the bare
+ * address, unless the same address is also connected through another service.
+ */
+export function accountName(account: Account): string {
+  const twins = accounts
+    .forUser(account.user_id)
+    .filter((a) => a.email === account.email && a.provider !== account.provider);
+  return twins.length ? `${account.provider}:${account.email}` : account.email;
 }
 
 /** Resolves several mailboxes at once; omitted `emails` means "all of them". */
@@ -182,6 +214,19 @@ export async function chatApi(account: Account): Promise<ChatApi> {
 }
 
 /**
+ * The files interface for an account: Google Drive, or OneDrive for a work or
+ * personal Microsoft account.
+ */
+export async function filesApi(account: Account): Promise<FilesApi> {
+  requireCapability(account, 'drive');
+
+  if (isMicrosoft(account.provider)) {
+    return microsoftFilesApi(await graphFor(account), account.email, account.provider);
+  }
+  return googleFilesApi(driveFor(await getAuthorizedClient(account)), account.email);
+}
+
+/**
  * One real call against whatever the account can actually do, for health
  * checks. A chat-only account has no mail profile to ask for, so probing
  * everything through mailApi would report a perfectly healthy Slack account
@@ -199,6 +244,10 @@ export async function probeAccount(account: Account): Promise<{
   if (hasCapability(account, 'chat')) {
     await (await chatApi(account)).listChats(1);
     return { probed: 'chat list' };
+  }
+  if (hasCapability(account, 'drive')) {
+    await (await filesApi(account)).quota();
+    return { probed: 'drive quota' };
   }
   throw new ServiceError(`${account.email} has no capability this server can probe.`);
 }
@@ -263,10 +312,13 @@ export function requireProvider(account: Account, provider: Provider, what: stri
   }
 }
 
+/**
+ * The raw Google Drive client, for the Sheets and Docs tools that work with a
+ * Google file's own id. Gated on `docs`, which only Google offers, so a
+ * OneDrive account gets "not available" rather than a Google error.
+ */
 export async function driveClient(account: Account): Promise<drive_v3.Drive> {
-  // Checked before the call so an account connected before Drive support gets a
-  // precise "extend the permission" message instead of an opaque 403.
-  requireCapability(account, 'drive');
+  requireCapability(account, 'docs');
   return driveFor(await getAuthorizedClient(account));
 }
 
@@ -274,18 +326,18 @@ export async function driveClient(account: Account): Promise<drive_v3.Drive> {
 // so no additional consent is involved — only the project-level enablement that
 // apiDisabledMessage explains when it is missing.
 export async function sheetsClient(account: Account): Promise<sheets_v4.Sheets> {
-  requireCapability(account, 'drive');
+  requireCapability(account, 'docs');
   return sheetsFor(await getAuthorizedClient(account));
 }
 
 export async function docsClient(account: Account): Promise<docs_v1.Docs> {
-  requireCapability(account, 'drive');
+  requireCapability(account, 'docs');
   return docsFor(await getAuthorizedClient(account));
 }
 
 /** The Docs client plus its credentials, for fetching an image's contentUri as the account. */
 export async function docsClientWithAuth(account: Account) {
-  requireCapability(account, 'drive');
+  requireCapability(account, 'docs');
   const auth = await getAuthorizedClient(account);
   return { docs: docsFor(auth), auth };
 }
@@ -332,6 +384,8 @@ export async function withAccount<T>(
 
 /** Per-account status, including a re-auth link for any mailbox that needs one. */
 export function accountStatus(account: Account): {
+  /** What to pass as `account`: the address, or provider:address when it is ambiguous. */
+  account: string;
   email: string;
   provider: Provider;
   displayName: string | null;
@@ -341,6 +395,7 @@ export function accountStatus(account: Account): {
   reauthUrl?: string;
 } {
   return {
+    account: accountName(account),
     email: account.email,
     provider: account.provider,
     displayName: account.display_name,

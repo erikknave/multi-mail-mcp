@@ -31,6 +31,13 @@ export interface Graph {
   /** For endpoints that answer 202/204 with no body, such as sendMail. */
   postNoContent(path: string, body: unknown, opts?: RequestOptions): Promise<void>;
   patch<T>(path: string, body: unknown, opts?: RequestOptions): Promise<T>;
+  /** PUT, for file content; pass the bytes as opts.rawBody. */
+  put<T>(path: string, opts: RequestOptions): Promise<T>;
+  /**
+   * POST to an endpoint that answers 202 with a Location header and no body,
+   * such as driveItem copy. Returns the Location.
+   */
+  postForLocation(path: string, body: unknown): Promise<string | null>;
   del(path: string): Promise<void>;
   getBinary(path: string): Promise<Buffer>;
   /** Absolute-URL request, for upload sessions which return their own host. */
@@ -115,6 +122,13 @@ export async function graphFor(account: Account): Promise<Graph> {
     },
 
     patch: (path, body, opts) => json('PATCH', path, { ...opts, body }),
+
+    put: (path, opts) => json('PUT', path, opts),
+
+    async postForLocation(path, body): Promise<string | null> {
+      const res = await request('POST', path, { body });
+      return res.headers.get('location');
+    },
 
     async del(path): Promise<void> {
       await request('DELETE', path);

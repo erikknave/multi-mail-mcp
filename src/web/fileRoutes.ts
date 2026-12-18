@@ -1,9 +1,9 @@
 import { createReadStream } from 'node:fs';
 import { Hono } from 'hono';
 import { accounts, uploads, users } from '../db/repo.js';
-import { extensionForExport, getFileBytes, getFileMetadata } from '../google/drive.js';
+import { extensionForExport } from '../google/drive.js';
 import {
-  driveClient,
+  filesApi,
   mailApi,
   parseDownloadToken,
   parseDriveDownloadToken,
@@ -117,19 +117,16 @@ fileRoutes.get('/files/drive/:token', async (c) => {
   }
 
   try {
-    const drive = await driveClient(account);
-    const meta = await getFileMetadata(drive, payload.fid);
-    const { data, contentType, exported } = await getFileBytes(
-      drive,
-      meta,
-      payload.ex || undefined,
-    );
+    const files = await filesApi(account);
+    const meta = await files.get(payload.fid);
+    const { data, contentType, exported } = await files.getBytes(meta, payload.ex || undefined);
 
-    // An exported Google Doc arrives as .docx/.csv/…, so the stored name needs
-    // the matching extension or the file lands unopenable on the user's disk.
+    // An exported file arrives as .docx/.csv/.pdf/…, so the stored name needs
+    // the matching extension or it lands unopenable on the user's disk.
+    const extension = extensionForExport(contentType);
     const filename =
-      exported && !payload.fn.includes('.')
-        ? `${payload.fn}${extensionForExport(contentType)}`
+      exported && extension && !payload.fn.toLowerCase().endsWith(extension)
+        ? `${payload.fn.replace(/\.(docx?|xlsx?|pptx?|odt|ods|odp|rtf)$/i, '')}${extension}`
         : payload.fn;
 
     const asciiName = filename.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');

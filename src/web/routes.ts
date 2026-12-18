@@ -38,6 +38,7 @@ webRoutes.get('/', (c) => {
       newKey: c.req.query('key') ?? undefined,
       mcpUrl: `${config.publicBaseUrl}/mcp`,
       microsoftAvailable: microsoftEnabled(),
+      microsoftPersonalAvailable: microsoftEnabled('microsoft_personal'),
       slackAvailable: slackEnabled(),
       message,
     }),
@@ -74,6 +75,9 @@ webRoutes.get('/accounts/connect', (c) => {
   if (!isProvider(requested)) return c.redirect('/?error=Unknown+provider');
   if (requested === 'microsoft' && !microsoftEnabled()) {
     return c.redirect('/?error=Microsoft+accounts+are+not+configured+on+this+server');
+  }
+  if (requested === 'microsoft_personal' && !microsoftEnabled('microsoft_personal')) {
+    return c.redirect('/?error=Personal+Microsoft+accounts+are+not+configured+on+this+server');
   }
   if (requested === 'slack' && !slackEnabled()) {
     return c.redirect('/?error=Slack+accounts+are+not+configured+on+this+server');

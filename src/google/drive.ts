@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { google, type drive_v3 } from 'googleapis';
 import type { OAuth2Client } from 'google-auth-library';
+import type { FilePermission, FileSearch, FilesApi, FileSummary, FileType } from '../files/types.js';
 
 export function driveFor(auth: OAuth2Client): drive_v3.Drive {
   return google.drive({ version: 'v3', auth });
@@ -18,7 +19,7 @@ const ALL_DRIVES = {
 
 const FILE_FIELDS =
   'id, name, mimeType, size, modifiedTime, createdTime, owners(emailAddress,displayName), ' +
-  'parents, webViewLink, iconLink, trashed, shared, driveId, description, md5Checksum';
+  'parents, webViewLink, iconLink, trashed, shared, driveId, description, md5Checksum, version';
 
 /* ------------------------------------------------------------------ *
  * Google-native formats
@@ -89,24 +90,7 @@ export function extensionForExport(exportMimeType: string): string {
  * Summaries
  * ------------------------------------------------------------------ */
 
-export interface DriveFileSummary {
-  id: string;
-  name: string;
-  mimeType: string;
-  kind: 'folder' | 'google-doc' | 'google-sheet' | 'google-slides' | 'file';
-  sizeBytes: number | null;
-  modifiedTime: string | null;
-  createdTime: string | null;
-  owner: string | null;
-  webViewLink: string | null;
-  parents: string[];
-  trashed: boolean;
-  shared: boolean;
-  inSharedDrive: boolean;
-  description: string | null;
-  /** True when the file must be exported rather than downloaded directly. */
-  needsExport: boolean;
-}
+export type DriveFileSummary = FileSummary;
 
 function kindOf(mimeType: string): DriveFileSummary['kind'] {
   if (mimeType === GOOGLE_FOLDER) return 'folder';
@@ -134,6 +118,7 @@ export function toFileSummary(f: drive_v3.Schema$File): DriveFileSummary {
     inSharedDrive: !!f.driveId,
     description: f.description ?? null,
     needsExport: isGoogleNative(mimeType) && !isFolder(mimeType),
+    version: f.version ?? null,
   };
 }
 
@@ -365,15 +350,7 @@ export async function restoreFile(
  * Permissions
  * ------------------------------------------------------------------ */
 
-export interface DrivePermission {
-  id: string;
-  type: string;
-  role: string;
-  emailAddress: string | null;
-  domain: string | null;
-  /** True for "anyone with the link" — i.e. reachable outside the organisation. */
-  isPublic: boolean;
-}
+export type DrivePermission = FilePermission;
 
 export async function listPermissions(
   drive: drive_v3.Drive,
@@ -444,5 +421,81 @@ export async function getStorageQuota(
     limitBytes: q.limit ? Number(q.limit) : null,
     usageBytes: q.usage ? Number(q.usage) : 0,
     usageInDriveBytes: q.usageInDrive ? Number(q.usageInDrive) : 0,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Provider adapter
+ * ------------------------------------------------------------------ */
+
+function quoted(value: string): string {
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+const TYPE_QUERY: Record<FileType, string> = {
+  folder: `mimeType = '${GOOGLE_FOLDER}'`,
+  document:
+    `(mimeType = '${GOOGLE_DOC}' or ` +
+    "mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' or " +
+    "mimeType = 'application/msword')",
+  spreadsheet:
+    `(mimeType = '${GOOGLE_SHEET}' or ` +
+    "mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' or " +
+    "mimeType = 'application/vnd.ms-excel' or mimeType = 'text/csv')",
+  presentation:
+    `(mimeType = '${GOOGLE_SLIDES}' or ` +
+    "mimeType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation' or " +
+    "mimeType = 'application/vnd.ms-powerpoint')",
+  pdf: "mimeType = 'application/pdf'",
+  image: "mimeType contains 'image/'",
+  text: "mimeType contains 'text/'",
+};
+
+/** The plain search parameters as a Drive query, ANDed with any raw query given. */
+export function buildDriveQuery(params: Omit<FileSearch, 'limit' | 'includeTrashed' | 'orderBy'>): string {
+  const parts: string[] = [];
+  if (params.rawQuery?.trim()) parts.push(`(${params.rawQuery.trim()})`);
+  if (params.name?.trim()) parts.push(`name contains ${quoted(params.name.trim())}`);
+  if (params.text?.trim()) parts.push(`fullText contains ${quoted(params.text.trim())}`);
+  if (params.type) parts.push(TYPE_QUERY[params.type]);
+  if (params.modifiedAfter?.trim()) {
+    const when = params.modifiedAfter.trim();
+    parts.push(`modifiedTime > ${quoted(when.length === 10 ? `${when}T00:00:00` : when)}`);
+  }
+  if (params.folderId?.trim()) parts.push(`${quoted(params.folderId.trim())} in parents`);
+  return parts.join(' and ');
+}
+
+/** Presents a Google Drive client through the provider-neutral interface. */
+export function googleFilesApi(drive: drive_v3.Drive, accountEmail: string): FilesApi {
+  return {
+    provider: 'google',
+    accountEmail,
+    productName: 'Google Drive',
+    rootId: 'root',
+    async search(params) {
+      const files = await searchFiles(drive, {
+        query: buildDriveQuery(params),
+        limit: params.limit,
+        includeTrashed: params.includeTrashed,
+        orderBy: params.orderBy,
+      });
+      return { files, notes: [] };
+    },
+    get: (fileId) => getFileMetadata(drive, fileId),
+    getBytes: (file, exportMimeType) => getFileBytes(drive, file, exportMimeType),
+    listFolder: (folderId, limit) => listFolder(drive, folderId, limit),
+    upload: (params) => uploadFile(drive, params),
+    createFolder: (name, parentFolderId) => createFolder(drive, name, parentFolderId),
+    update: (fileId, changes) => updateFile(drive, fileId, changes),
+    replaceContent: (fileId, mimeType, content) => replaceFileContent(drive, fileId, mimeType, content),
+    copy: (fileId, newName, parentFolderId) => copyFile(drive, fileId, newName, parentFolderId),
+    trash: (fileId) => trashFile(drive, fileId),
+    restore: (fileId) => restoreFile(drive, fileId),
+    listPermissions: (fileId) => listPermissions(drive, fileId),
+    shareWithUser: (fileId, emailAddress, role, options) =>
+      shareWithUser(drive, fileId, emailAddress, role, options),
+    revokePermission: (fileId, permissionId) => revokePermission(drive, fileId, permissionId),
+    quota: () => getStorageQuota(drive),
   };
 }

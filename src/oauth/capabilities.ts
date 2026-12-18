@@ -1,6 +1,13 @@
-import { GRAPH_SCOPE_FOR, SCOPE_FOR, SLACK_SCOPE_FOR, type Capability } from '../config.js';
+import {
+  CAPABILITIES,
+  GRAPH_PERSONAL_SCOPE_FOR,
+  GRAPH_SCOPE_FOR,
+  SCOPE_FOR,
+  SLACK_SCOPE_FOR,
+  type Capability,
+} from '../config.js';
 import type { Account } from '../db/repo.js';
-import { capabilityLabel, providerLabel, PROVIDERS, type Provider } from '../providers.js';
+import { capabilityLabel, isMicrosoft, providerLabel, PROVIDERS, type Provider } from '../providers.js';
 import { ScopeMissingError, UnsupportedForProviderError } from './errors.js';
 import { buildReauthUrl } from './links.js';
 
@@ -18,6 +25,7 @@ function normalizeGraphScope(scope: string): string {
 const SCOPE_MAP_FOR: Record<Provider, Record<Capability, string | null>> = {
   google: SCOPE_FOR,
   microsoft: GRAPH_SCOPE_FOR,
+  microsoft_personal: GRAPH_PERSONAL_SCOPE_FOR,
   slack: SLACK_SCOPE_FOR,
 };
 
@@ -40,7 +48,7 @@ export function hasCapability(account: Account, capability: Capability): boolean
   // comma-separated string, Google and Microsoft as space-separated.
   const granted = (account.scopes ?? '').split(/[,\s]+/).filter(Boolean);
 
-  if (account.provider === 'microsoft') {
+  if (isMicrosoft(account.provider)) {
     return granted.map(normalizeGraphScope).includes(normalizeGraphScope(needed));
   }
   return granted.includes(needed);
@@ -48,8 +56,7 @@ export function hasCapability(account: Account, capability: Capability): boolean
 
 /** Everything an account can actually do right now, for reporting to an agent. */
 export function capabilitiesOf(account: Account): Capability[] {
-  const all: Capability[] = ['gmail', 'calendar', 'drive', 'chat'];
-  return all.filter((capability) => hasCapability(account, capability));
+  return CAPABILITIES.filter((capability) => hasCapability(account, capability));
 }
 
 /**
@@ -58,7 +65,10 @@ export function capabilitiesOf(account: Account): Capability[] {
  * agent recover on its own.
  */
 const ALTERNATIVE: Partial<Record<Capability, string>> = {
-  drive: 'Use a connected Google mailbox instead, or ask the user to attach the file to mail.',
+  drive: 'Use a connected Google or Microsoft account instead, or ask the user to attach the file to mail.',
+  docs:
+    'Google Docs and Sheets tools need a Google account. For an Office file in OneDrive, use ' +
+    'read_drive_file to read it and write_drive_file or upload_to_drive to replace it.',
   chat: 'Use a connected account that supports chat instead, or reach the person by mail.',
 };
 

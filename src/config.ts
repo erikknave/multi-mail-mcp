@@ -44,6 +44,16 @@ const publicBaseUrl = required('PUBLIC_BASE_URL').replace(/\/+$/, '');
 const microsoftConfigured =
   !!process.env.MICROSOFT_CLIENT_ID?.trim() && !!process.env.MICROSOFT_CLIENT_SECRET?.trim();
 
+/**
+ * Personal Microsoft accounts (outlook.com, or a Microsoft account signed in
+ * with another address) use their own app registration, limited to personal
+ * accounts and to files. Kept apart from the work app so adding it changes
+ * nothing for anyone already connected through that one.
+ */
+const microsoftPersonalConfigured =
+  !!process.env.MICROSOFT_PERSONAL_CLIENT_ID?.trim() &&
+  !!process.env.MICROSOFT_PERSONAL_CLIENT_SECRET?.trim();
+
 /** Slack support likewise: a Slack app's credentials make the option appear. */
 const slackConfigured =
   !!process.env.SLACK_CLIENT_ID?.trim() && !!process.env.SLACK_CLIENT_SECRET?.trim();
@@ -75,6 +85,16 @@ export const config = {
          * allow both.
          */
         authority: (process.env.MICROSOFT_AUTHORITY?.trim() || 'organizations').replace(/\/+$/, ''),
+      }
+    : null,
+  /** Personal Microsoft accounts, for OneDrive only. Null when not configured. */
+  microsoftPersonal: microsoftPersonalConfigured
+    ? {
+        clientId: required('MICROSOFT_PERSONAL_CLIENT_ID'),
+        clientSecret: required('MICROSOFT_PERSONAL_CLIENT_SECRET'),
+        redirectUri: `${publicBaseUrl}/oauth/microsoft-personal/callback`,
+        /** `consumers` is the only authority a personal-accounts-only app accepts. */
+        authority: 'consumers',
       }
     : null,
   /**
@@ -127,7 +147,10 @@ export const GOOGLE_SCOPES = [
  * the maps below say which — a null means "this provider has no such thing",
  * which is a different situation from "offered, but not granted by this account".
  */
-export type Capability = 'gmail' | 'calendar' | 'drive' | 'chat';
+export type Capability = 'gmail' | 'calendar' | 'drive' | 'chat' | 'docs';
+
+/** Every capability, in the order they are reported. */
+export const CAPABILITIES: readonly Capability[] = ['gmail', 'calendar', 'drive', 'docs', 'chat'];
 
 /**
  * Scopes a given capability needs, so we can tell an account that predates a
@@ -142,6 +165,8 @@ export const SCOPE_FOR: Record<Capability, string | null> = {
   gmail: 'https://www.googleapis.com/auth/gmail.modify',
   calendar: 'https://www.googleapis.com/auth/calendar',
   drive: 'https://www.googleapis.com/auth/drive',
+  // Docs and Sheets are separate APIs authorised by the same Drive scope.
+  docs: 'https://www.googleapis.com/auth/drive',
   chat: null,
 };
 
@@ -172,19 +197,45 @@ export const GRAPH_SCOPES = [
   // authorises it — verified against a live tenant — so an account connected
   // before this was requested can still start a chat without re-consenting.
   'Chat.Create',
+  // OneDrive: search, read, upload, move and share the user's files. A
+  // delegated permission that needs no admin consent; the work app's tenant
+  // has granted it for everyone anyway.
+  'Files.ReadWrite.All',
 ] as const;
 
 /**
- * The Graph permission behind each capability. `drive` is null because
- * OneDrive is deliberately out of scope for Microsoft accounts: the Drive,
- * Sheets and Docs tools are Google-only, and a null here is what lets them say
- * so precisely instead of failing with a permission error.
+ * Scopes for personal Microsoft accounts. Files only: a personal account
+ * signed in with a non-Microsoft address has no Outlook mailbox, and Teams
+ * chat does not exist for personal accounts.
+ */
+export const GRAPH_PERSONAL_SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  'offline_access',
+  'User.Read',
+  'Files.ReadWrite.All',
+] as const;
+
+/**
+ * The Graph permission behind each capability. `drive` is OneDrive; `docs`
+ * (Google Docs and Sheets editing) has no Microsoft counterpart here.
  */
 export const GRAPH_SCOPE_FOR: Record<Capability, string | null> = {
   gmail: 'Mail.ReadWrite',
   calendar: 'Calendars.ReadWrite',
-  drive: null,
+  drive: 'Files.ReadWrite.All',
+  docs: null,
   chat: 'Chat.ReadWrite',
+};
+
+/** A personal Microsoft account offers files and nothing else. */
+export const GRAPH_PERSONAL_SCOPE_FOR: Record<Capability, string | null> = {
+  gmail: null,
+  calendar: null,
+  drive: 'Files.ReadWrite.All',
+  docs: null,
+  chat: null,
 };
 
 /**
@@ -238,6 +289,7 @@ export const SLACK_SCOPE_FOR: Record<Capability, string | null> = {
   gmail: null,
   calendar: null,
   drive: null,
+  docs: null,
   chat: 'chat:write',
 };
 

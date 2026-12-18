@@ -80,6 +80,25 @@ user is blocked with "Need admin approval". So the failure appears only for
 other people, after the change looks like it worked. Say so when proposing a new
 scope, and prefer an existing one that already covers the call.
 
+## Files: one interface, three kinds of drive
+
+The Drive tools talk to `FilesApi` (`src/files/types.ts`): `google/drive.ts`
+for Google Drive, `microsoft/files.ts` for OneDrive on both a work account
+(`microsoft`) and a personal one (`microsoft_personal`, its own app
+registration and OAuth callback). Two capabilities keep them apart: `drive` is
+files on any of them, `docs` is Google Sheets and Docs editing, which only a
+Google account has — `driveClient`, `sheetsClient` and `docsClient` require
+`docs`, `filesApi` requires `drive`.
+
+- **An address can exist under two providers** (a Google mailbox and a personal
+  OneDrive). `resolveAccount` takes `provider:address`, and refuses a bare
+  address when both rows have the capability asked for. Hand agents
+  `accountName(account)`, never `account.email`, wherever they will pass it back.
+- **Microsoft refreshes ask for the granted scopes** (`refreshScopes`), not the
+  app's list, so adding a Graph permission does not break existing accounts.
+- **Graph search is name + content in one.** Name-only, type and date are
+  client-side filters (`filterResults`), with Graph asked for more than the limit.
+
 ## Tool descriptions are the interface
 
 They are what the model reads at the moment it decides. They are also the whole

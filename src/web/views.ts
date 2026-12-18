@@ -221,12 +221,23 @@ export function dashboardPage(params: {
   mcpUrl: string;
   /** False when the server has no Entra app registration, hiding the button. */
   microsoftAvailable: boolean;
+  /** False when the server has no personal-accounts app registration. */
+  microsoftPersonalAvailable?: boolean;
   /** False when the server has no Slack app, hiding the button. */
   slackAvailable: boolean;
   message?: { kind: 'ok' | 'err' | 'warn'; text: string };
 }): string {
-  const { user, accounts, keys, newKey, mcpUrl, microsoftAvailable, slackAvailable, message } =
-    params;
+  const {
+    user,
+    accounts,
+    keys,
+    newKey,
+    mcpUrl,
+    microsoftAvailable,
+    microsoftPersonalAvailable,
+    slackAvailable,
+    message,
+  } = params;
 
   const accountRows =
     accounts.length === 0
@@ -321,8 +332,13 @@ export function dashboardPage(params: {
            Adding a mailbox grants this service read/write access to its mail and calendar.
            ${
              microsoftAvailable
-               ? 'Google mailboxes additionally get Drive, Sheets and Docs; those tools are ' +
-                 'not available for Microsoft mailboxes.'
+               ? 'Google mailboxes additionally get Drive, Sheets and Docs; Microsoft mailboxes ' +
+                 'get OneDrive.'
+               : ''
+           }
+           ${
+             microsoftPersonalAvailable
+               ? 'A personal Microsoft account adds its OneDrive only.'
                : ''
            }
            ${
@@ -337,6 +353,11 @@ export function dashboardPage(params: {
            ${
              microsoftAvailable
                ? '<a class="btn" href="/accounts/connect?provider=microsoft">Connect Microsoft</a>'
+               : ''
+           }
+           ${
+             microsoftPersonalAvailable
+               ? '<a class="btn" href="/accounts/connect?provider=microsoft_personal">Connect personal OneDrive</a>'
                : ''
            }
            ${
