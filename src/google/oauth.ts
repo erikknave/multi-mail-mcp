@@ -1,6 +1,6 @@
 import { google } from 'googleapis';
 import type { OAuth2Client } from 'google-auth-library';
-import { config, GOOGLE_SCOPES } from '../config.js';
+import { CONSENT_STATE_TTL, config, GOOGLE_SCOPES } from '../config.js';
 import { decrypt, encrypt, signToken, verifyToken } from '../crypto.js';
 import { accounts, audit, type Account } from '../db/repo.js';
 import { now } from '../db/index.js';
@@ -50,7 +50,7 @@ export function buildConsentUrl(params: {
 }): string {
   const state = signToken({
     k: 'oauth_state',
-    exp: now() + 600,
+    exp: now() + CONSENT_STATE_TTL,
     uid: params.userId,
     ...(params.expectEmail ? { expectEmail: params.expectEmail } : {}),
     ...(params.returnTo ? { returnTo: params.returnTo } : {}),

@@ -293,6 +293,13 @@ export const SLACK_SCOPE_FOR: Record<Capability, string | null> = {
   chat: 'chat:write',
 };
 
+/**
+ * How long a sign-in or consent attempt may take, from the click to the
+ * callback. Ten minutes proved too short: a password prompt left open while
+ * the user fetched it timed out twice in a row (18 Dec 2026).
+ */
+export const CONSENT_STATE_TTL = 30 * 60;
+
 export const MICROSOFT_TOKEN_ENDPOINT = (authority: string): string =>
   `https://login.microsoftonline.com/${authority}/oauth2/v2.0/token`;
 

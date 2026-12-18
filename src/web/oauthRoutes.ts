@@ -192,7 +192,7 @@ oauthRoutes.get('/oauth/google/callback', async (c) => {
       messagePage(
         'Session expired',
         'That sign-in attempt timed out',
-        'Sign-in links are valid for ten minutes. Please start again.',
+        'Sign-in links are valid for 30 minutes. Please start again.',
         'err',
       ),
       400,
@@ -317,7 +317,7 @@ async function handleMicrosoftCallback(c: Context, app: MicrosoftApp): Promise<R
       messagePage(
         'Session expired',
         'That attempt timed out',
-        'Consent links are valid for ten minutes. Please start again.',
+        'Consent links are valid for 30 minutes. Please start again.',
         'err',
       ),
       400,
@@ -435,7 +435,7 @@ oauthRoutes.get('/oauth/slack/callback', async (c) => {
       messagePage(
         'Session expired',
         'That attempt timed out',
-        'Consent links are valid for ten minutes. Please start again.',
+        'Consent links are valid for 30 minutes. Please start again.',
         'err',
       ),
       400,

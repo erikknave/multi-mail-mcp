@@ -1,4 +1,10 @@
-import { config, SLACK_AUTHORIZE_ENDPOINT, SLACK_SCOPES, SLACK_TOKEN_ENDPOINT } from '../config.js';
+import {
+  CONSENT_STATE_TTL,
+  config,
+  SLACK_AUTHORIZE_ENDPOINT,
+  SLACK_SCOPES,
+  SLACK_TOKEN_ENDPOINT,
+} from '../config.js';
 import { decrypt, signToken, verifyToken } from '../crypto.js';
 import { now } from '../db/index.js';
 import { accounts, audit, type Account } from '../db/repo.js';
@@ -50,7 +56,7 @@ export function buildConsentUrl(params: {
 
   const state = signToken({
     k: 'slack_oauth_state',
-    exp: now() + 600,
+    exp: now() + CONSENT_STATE_TTL,
     uid: params.userId,
     ...(params.expectEmail ? { expectEmail: params.expectEmail } : {}),
     ...(params.returnTo ? { returnTo: params.returnTo } : {}),
