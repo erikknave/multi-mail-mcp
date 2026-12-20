@@ -418,7 +418,7 @@ export function protectedResourceMetadata(): Record<string, unknown> {
     authorization_servers: [config.publicBaseUrl],
     bearer_methods_supported: ['header'],
     scopes_supported: ['offline_access'],
-    resource_name: 'multi-mail-mcp',
+    resource_name: 'Multi-mail MCP',
     resource_documentation: `${config.publicBaseUrl}/`,
   };
 }

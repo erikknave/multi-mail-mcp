@@ -120,7 +120,7 @@ export function buildMcpServer(user: User): McpServer {
   const available = availableCapabilities(user);
 
   const server = new McpServer(
-    { name: 'multi-mail-mcp', version: '0.1.0' },
+    { name: 'multi-mail-mcp', title: 'Multi-mail MCP', version: '0.1.0' },
     { instructions: instructionsFor(user, available) },
   );
 
