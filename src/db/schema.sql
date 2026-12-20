@@ -93,3 +93,42 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+
+-- OAuth for MCP clients that cannot be given an API key: claude.ai, the Claude
+-- apps, Cowork, ChatGPT. This server is the authorisation server for its own
+-- /mcp endpoint; sign-in on the consent page is the existing Google sign-in.
+
+-- Applications that registered themselves (RFC 7591). Public clients: no
+-- secret, PKCE instead. redirect_uris is a JSON array, checked against an
+-- allowlist at registration.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+
+-- One per "person X allowed application Y". Every token belongs to a grant,
+-- so disconnecting an application is deleting its grant.
+CREATE TABLE IF NOT EXISTS oauth_grants (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id    TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_grants_user ON oauth_grants(user_id);
+
+-- Authorisation codes, access tokens and refresh tokens, by SHA-256 of the
+-- value. A code carries the PKCE challenge and redirect it was issued for.
+-- kind: 'code' | 'access' | 'refresh'
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  hash           TEXT PRIMARY KEY,
+  kind           TEXT NOT NULL,
+  grant_id       TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  redirect_uri   TEXT,
+  code_challenge TEXT,
+  expires_at     INTEGER NOT NULL,
+  created_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_grant ON oauth_tokens(grant_id);

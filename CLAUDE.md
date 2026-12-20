@@ -99,6 +99,18 @@ Google account has — `driveClient`, `sheetsClient` and `docsClient` require
 - **Graph search is name + content in one.** Name-only, type and date are
   client-side filters (`filterResults`), with Graph asked for more than the limit.
 
+## OAuth for MCP clients
+
+`/mcp` takes an API key or an OAuth access token (`src/oauth/mcpAuth.ts`,
+`src/web/mcpOAuthRoutes.ts`). The return-address allowlist and the metadata
+document hosts in `mcpAuth.ts` are the security boundary: a token reaches every
+account of the person, so never widen them to a host that is not the
+application itself. Claude and ChatGPT both read `iss`, the `none` auth method
+and `client_id_metadata_document_supported` from the metadata — removing any of
+them silently changes how they connect. Tests cover the whole flow against an
+in-memory Hono app; a real client is easiest proven with a loopback client and
+the consent page in a browser.
+
 ## Tool descriptions are the interface
 
 They are what the model reads at the moment it decides. They are also the whole

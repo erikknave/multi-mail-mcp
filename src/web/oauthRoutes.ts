@@ -22,6 +22,7 @@ import { consentUrlFor } from '../oauth/consent.js';
 import { parseReauthToken } from '../oauth/links.js';
 import { providerLabel, type Provider } from '../providers.js';
 import { messagePage } from './views.js';
+import { safeReturnTo } from './routes.js';
 
 export const oauthRoutes = new Hono();
 
@@ -90,6 +91,7 @@ function storeMailbox(
   user: User,
   provider: Provider,
   identity: Identity,
+  returnTo?: string,
 ): Response | Promise<Response> {
   const existing = accounts.byUserAndEmail(user.id, identity.email, provider);
 
@@ -161,6 +163,8 @@ function storeMailbox(
   if (!currentUser(c)) startSession(c, user);
 
   const verb = existing ? 'renewed' : 'connected';
+  // A sign-in started elsewhere (an OAuth consent page) goes back there.
+  if (returnTo && returnTo !== '/') return c.redirect(safeReturnTo(returnTo));
   return c.redirect(`/?ok=${encodeURIComponent(`${identity.email} ${verb}.`)}`);
 }
 
@@ -261,7 +265,7 @@ oauthRoutes.get('/oauth/google/callback', async (c) => {
     return c.html(messagePage('Unknown user', 'Account not found', 'Please sign in again.', 'err'), 404);
   }
 
-  return storeMailbox(c, user, 'google', identity);
+  return storeMailbox(c, user, 'google', identity, state.returnTo);
 });
 
 /* ------------------------------------------------------------------ *

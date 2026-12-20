@@ -101,6 +101,34 @@ Anything else is refused. The service is on a public URL, so this matters.
 
 ---
 
+## Connecting Claude or ChatGPT without a key (OAuth)
+
+claude.ai, the Claude apps, Cowork and ChatGPT cannot send an API key; they add
+a *custom connector* by address and sign in with OAuth. This server is the
+authorisation server for its own `/mcp`:
+
+- **Add** `<PUBLIC_BASE_URL>/mcp` as a custom connector. The client is sent to
+  `/oauth/authorize`, which needs the ordinary Google sign-in to this service,
+  shows the application, where it returns to and every account it will reach,
+  and asks *Allow*.
+- **Discovery:** `/mcp` answers 401 with `WWW-Authenticate: … resource_metadata=`
+  pointing at `/.well-known/oauth-protected-resource/mcp`; the authorisation
+  server metadata is at `/.well-known/oauth-authorization-server` (and the
+  OpenID name).
+- **Clients:** dynamic registration (`/oauth/register`) or a Client ID Metadata
+  Document (a `client_id` that is an https URL, fetched only from `claude.ai`,
+  `claude.com` and `chatgpt.com`). Either way only these return addresses are
+  accepted: `claude.ai`/`claude.com` `/api/mcp/auth_callback`, ChatGPT's
+  `/connector_platform_oauth_redirect` and `/connector/oauth/<id>`, and loopback
+  (any port). A look-alike client cannot get codes sent elsewhere.
+- **Tokens:** public clients, PKCE S256 required, `iss` on every authorisation
+  response (RFC 9207). Access tokens (`mmo_…`) last an hour, refresh tokens
+  (`mmr_…`) 30 days and rotate on every use; all are stored as SHA-256 only.
+  `/oauth/revoke` and *Disconnect* under *Connected apps* on the dashboard end a
+  connection at once.
+- **Access** is the same as an API key: every account of the person who
+  allowed it. API keys keep working unchanged.
+
 ## Renewing access
 
 Google expires refresh tokens after **7 days** while the OAuth app is in

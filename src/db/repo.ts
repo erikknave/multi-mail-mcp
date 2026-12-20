@@ -433,3 +433,148 @@ export function recentAudit(limit = 50): Array<{
     .prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?')
     .all(limit) as ReturnType<typeof recentAudit>;
 }
+
+/* ------------------------------------------------------------------ *
+ * OAuth for MCP clients
+ * ------------------------------------------------------------------ */
+
+export interface OAuthClient {
+  id: string;
+  name: string;
+  redirect_uris: string;
+  created_at: number;
+}
+
+export interface OAuthGrant {
+  id: string;
+  user_id: string;
+  client_id: string;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export type OAuthTokenKind = 'code' | 'access' | 'refresh';
+
+export interface OAuthToken {
+  hash: string;
+  kind: OAuthTokenKind;
+  grant_id: string;
+  redirect_uri: string | null;
+  code_challenge: string | null;
+  expires_at: number;
+  created_at: number;
+}
+
+export const oauthClients = {
+  create(name: string, redirectUris: string[]): OAuthClient {
+    const row: OAuthClient = {
+      id: `mmc_${randomId(12)}`,
+      name,
+      redirect_uris: JSON.stringify(redirectUris),
+      created_at: now(),
+    };
+    db.prepare(
+      'INSERT INTO oauth_clients (id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)',
+    ).run(row.id, row.name, row.redirect_uris, row.created_at);
+    return row;
+  },
+
+  byId(id: string): OAuthClient | undefined {
+    return db.prepare('SELECT * FROM oauth_clients WHERE id = ?').get(id) as OAuthClient | undefined;
+  },
+
+  /** Insert or refresh a client under a known id (a metadata-document URL). */
+  put(id: string, name: string, redirectUris: string[]): OAuthClient {
+    const row: OAuthClient = { id, name, redirect_uris: JSON.stringify(redirectUris), created_at: now() };
+    db.prepare(
+      `INSERT INTO oauth_clients (id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, redirect_uris = excluded.redirect_uris,
+         created_at = excluded.created_at`,
+    ).run(row.id, row.name, row.redirect_uris, row.created_at);
+    return row;
+  },
+};
+
+export const oauthGrants = {
+  /** The grant for this person and application, reused when they connect again. */
+  ensure(userId: string, clientId: string): OAuthGrant {
+    const existing = db
+      .prepare('SELECT * FROM oauth_grants WHERE user_id = ? AND client_id = ?')
+      .get(userId, clientId) as OAuthGrant | undefined;
+    if (existing) return existing;
+    const row: OAuthGrant = {
+      id: randomId(),
+      user_id: userId,
+      client_id: clientId,
+      created_at: now(),
+      last_used_at: null,
+    };
+    db.prepare(
+      'INSERT INTO oauth_grants (id, user_id, client_id, created_at) VALUES (?, ?, ?, ?)',
+    ).run(row.id, row.user_id, row.client_id, row.created_at);
+    return row;
+  },
+
+  byId(id: string): OAuthGrant | undefined {
+    return db.prepare('SELECT * FROM oauth_grants WHERE id = ?').get(id) as OAuthGrant | undefined;
+  },
+
+  /** Connected applications, with their names, newest use first. */
+  forUser(userId: string): Array<OAuthGrant & { client_name: string }> {
+    return db
+      .prepare(
+        `SELECT g.*, c.name AS client_name FROM oauth_grants g
+         JOIN oauth_clients c ON c.id = g.client_id
+         WHERE g.user_id = ?
+           AND EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id AND t.kind != 'code')
+         ORDER BY COALESCE(g.last_used_at, g.created_at) DESC`,
+      )
+      .all(userId) as Array<OAuthGrant & { client_name: string }>;
+  },
+
+  touch(id: string): void {
+    db.prepare('UPDATE oauth_grants SET last_used_at = ? WHERE id = ?').run(now(), id);
+  },
+
+  delete(id: string, userId: string): void {
+    db.prepare('DELETE FROM oauth_grants WHERE id = ? AND user_id = ?').run(id, userId);
+  },
+};
+
+export const oauthTokens = {
+  create(row: Omit<OAuthToken, 'created_at'>): void {
+    db.prepare(
+      `INSERT INTO oauth_tokens (hash, kind, grant_id, redirect_uri, code_challenge, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      row.hash,
+      row.kind,
+      row.grant_id,
+      row.redirect_uri,
+      row.code_challenge,
+      row.expires_at,
+      now(),
+    );
+  },
+
+  /** A live token of this kind, or nothing — expired ones read as absent. */
+  get(hash: string, kind: OAuthTokenKind): OAuthToken | undefined {
+    const row = db
+      .prepare('SELECT * FROM oauth_tokens WHERE hash = ? AND kind = ?')
+      .get(hash, kind) as OAuthToken | undefined;
+    if (!row || row.expires_at < now()) return undefined;
+    return row;
+  },
+
+  delete(hash: string): void {
+    db.prepare('DELETE FROM oauth_tokens WHERE hash = ?').run(hash);
+  },
+
+  deleteForGrant(grantId: string): void {
+    db.prepare('DELETE FROM oauth_tokens WHERE grant_id = ?').run(grantId);
+  },
+
+  purgeExpired(): void {
+    db.prepare('DELETE FROM oauth_tokens WHERE expires_at < ?').run(now());
+  },
+};

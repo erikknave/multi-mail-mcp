@@ -9,6 +9,8 @@ import { webRoutes } from './web/routes.js';
 import { oauthRoutes } from './web/oauthRoutes.js';
 import { fileRoutes } from './web/fileRoutes.js';
 import { mcpRoutes } from './web/mcpRoutes.js';
+import { mcpOAuthRoutes } from './web/mcpOAuthRoutes.js';
+import { oauthTokens } from './db/repo.js';
 
 seedAllowedLogins();
 
@@ -22,6 +24,7 @@ app.use('*', async (c, next) => {
 });
 
 app.route('/', mcpRoutes);
+app.route('/', mcpOAuthRoutes);
 app.route('/', oauthRoutes);
 app.route('/', fileRoutes);
 app.route('/', webRoutes);
@@ -37,6 +40,7 @@ app.onError((err, c) => {
 const HOUR = 60 * 60 * 1000;
 const housekeeping = setInterval(() => {
   sessions.purgeExpired();
+  oauthTokens.purgeExpired();
   void purgeExpiredUploads().catch((err) => console.error('[cleanup] upload purge failed', err));
 }, HOUR);
 housekeeping.unref();

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { config } from '../config.js';
 import { generateApiKey } from '../crypto.js';
-import { allowedLogins, apiKeys, accounts, audit, users } from '../db/repo.js';
+import { allowedLogins, apiKeys, accounts, audit, oauthGrants, oauthTokens, users } from '../db/repo.js';
 import { currentUser, endSession } from '../auth.js';
 import { buildConsentUrl } from '../google/oauth.js';
 import { consentUrlFor } from '../oauth/consent.js';
@@ -12,6 +12,11 @@ import { accountStatus, listAccounts } from '../service.js';
 import { adminPage, dashboardPage, landingPage, messagePage } from './views.js';
 
 export const webRoutes = new Hono();
+
+/** A path on this site to return to, or "/" for anything else. */
+export function safeReturnTo(value: string): string {
+  return value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\') ? value : '/';
+}
 
 /* ------------------------------------------------------------------ *
  * Dashboard
@@ -35,6 +40,7 @@ webRoutes.get('/', (c) => {
       user,
       accounts: listAccounts(user).map(accountStatus),
       keys: apiKeys.forUser(user.id),
+      connections: oauthGrants.forUser(user.id),
       newKey: c.req.query('key') ?? undefined,
       mcpUrl: `${config.publicBaseUrl}/mcp`,
       microsoftAvailable: microsoftEnabled(),
@@ -50,11 +56,15 @@ webRoutes.get('/', (c) => {
  * ------------------------------------------------------------------ */
 
 webRoutes.get('/login', (c) => {
+  // Only a path on this site: an open redirect after sign-in would hand the
+  // session-bearing browser to anyone who crafted the link.
+  const asked = c.req.query('returnTo') ?? '/';
+  const returnTo = safeReturnTo(asked);
   const existing = currentUser(c);
-  if (existing) return c.redirect('/');
+  if (existing) return c.redirect(returnTo);
   // uid is empty: the callback works out which user this is from the returned
   // email address, since sign-in and account-connection share one flow.
-  return c.redirect(buildConsentUrl({ userId: '', returnTo: '/' }));
+  return c.redirect(buildConsentUrl({ userId: '', returnTo }));
 });
 
 webRoutes.get('/logout', (c) => {
@@ -148,6 +158,20 @@ webRoutes.post('/keys', async (c) => {
 
   // The plaintext travels once, in the redirect, and is shown then discarded.
   return c.redirect(`/?key=${encodeURIComponent(key)}`);
+});
+
+webRoutes.post('/connections/disconnect', async (c) => {
+  const user = currentUser(c);
+  if (!user) return c.redirect('/');
+  const form = await c.req.formData();
+  const id = String(form.get('id') ?? '');
+  const grant = oauthGrants.byId(id);
+  if (grant && grant.user_id === user.id) {
+    oauthTokens.deleteForGrant(grant.id);
+    oauthGrants.delete(grant.id, user.id);
+    audit('oauth.disconnected', { userId: user.id, detail: grant.client_id });
+  }
+  return c.redirect('/?ok=Disconnected.');
 });
 
 webRoutes.post('/keys/delete', async (c) => {

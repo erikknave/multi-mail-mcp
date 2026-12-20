@@ -3507,3 +3507,290 @@ test('office files and PDFs are recognised by type or by name', async () => {
   assert.equal(extractableKind('application/pdf', 'x'), 'pdf');
   assert.equal(extractableKind('image/png', 'bild.png'), null);
 });
+
+/* ------------------------------------------------------------------ *
+ * OAuth for MCP clients (claude.ai, ChatGPT)
+ * ------------------------------------------------------------------ */
+
+const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+
+/** A response body as loosely typed JSON, for asserting on its fields. */
+const json = async (res: Response | Promise<Response>): Promise<any> => (await res).json();
+
+async function oauthApp() {
+  const { Hono } = await import('hono');
+  const { mcpOAuthRoutes } = await import('./web/mcpOAuthRoutes.js');
+  const { mcpRoutes } = await import('./web/mcpRoutes.js');
+  const app = new Hono();
+  app.route('/', mcpRoutes);
+  app.route('/', mcpOAuthRoutes);
+  return app;
+}
+
+async function signedInUser(tag: string) {
+  const { users, sessions } = await import('./db/repo.js');
+  const user = users.create(`oauth-${tag}-${process.pid}-${Date.now()}@test.example`, null, false);
+  const session = sessions.create(user.id);
+  return { user, cookie: `mmcp_session=${session.id}` };
+}
+
+test('only Claude, ChatGPT and loopback callbacks may register', async () => {
+  const { allowedRedirect, redirectMatches } = await import('./oauth/mcpAuth.js');
+  assert.ok(allowedRedirect(CLAUDE_CALLBACK));
+  assert.ok(allowedRedirect('https://chatgpt.com/connector_platform_oauth_redirect'));
+  assert.ok(allowedRedirect('https://chatgpt.com/connector/oauth/abc_123'));
+  assert.ok(allowedRedirect('http://localhost:33418/callback'));
+  assert.ok(allowedRedirect('http://127.0.0.1/callback'));
+  for (const bad of [
+    'https://claude.ai.evil.example/api/mcp/auth_callback',
+    'https://evil.example/api/mcp/auth_callback',
+    'https://claude.ai/somewhere-else',
+    'https://claude.ai:8443/api/mcp/auth_callback',
+    'http://claude.ai/api/mcp/auth_callback',
+    'https://claude.ai/api/mcp/auth_callback#x',
+    'javascript:alert(1)',
+  ]) {
+    assert.equal(allowedRedirect(bad), false, bad);
+  }
+  // A native app picks a new port each time; the registered path still has to match.
+  assert.ok(redirectMatches(['http://127.0.0.1/callback'], 'http://127.0.0.1:51234/callback'));
+  assert.equal(redirectMatches(['http://127.0.0.1/callback'], 'http://127.0.0.1:51234/other'), false);
+  assert.equal(redirectMatches([CLAUDE_CALLBACK], 'https://claude.ai/api/mcp/auth_callback/x'), false);
+});
+
+test('discovery documents point Claude and ChatGPT at the right places', async () => {
+  const app = await oauthApp();
+  const prm = await json(app.request('/.well-known/oauth-protected-resource/mcp'));
+  assert.equal(prm.resource, 'https://example.test/mcp');
+  assert.deepEqual(prm.authorization_servers, ['https://example.test']);
+  const as = await json(app.request('/.well-known/oauth-authorization-server'));
+  assert.equal(as.issuer, 'https://example.test');
+  assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  assert.ok(as.token_endpoint_auth_methods_supported.includes('none'));
+  assert.equal(as.client_id_metadata_document_supported, true);
+  assert.equal(as.authorization_response_iss_parameter_supported, true);
+  assert.equal((await app.request('/.well-known/openid-configuration')).status, 200);
+});
+
+test('/mcp without credentials answers 401 with where to sign in', async () => {
+  const app = await oauthApp();
+  const res = await app.request('/mcp', { method: 'POST', body: '{}' });
+  assert.equal(res.status, 401);
+  assert.match(
+    res.headers.get('www-authenticate') ?? '',
+    /resource_metadata="https:\/\/example\.test\/\.well-known\/oauth-protected-resource\/mcp"/,
+  );
+});
+
+test('the whole OAuth flow: register, sign in, allow, exchange, use, refresh, disconnect', async () => {
+  const { pkceChallenge } = await import('./oauth/mcpAuth.js');
+  const { oauthGrants } = await import('./db/repo.js');
+  const app = await oauthApp();
+  const { user, cookie } = await signedInUser('flow');
+
+  const bad = await app.request('/oauth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Phish', redirect_uris: ['https://evil.example/cb'] }),
+  });
+  assert.equal(bad.status, 400);
+
+  const reg = await app.request('/oauth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CLAUDE_CALLBACK] }),
+  });
+  assert.equal(reg.status, 201);
+  const { client_id } = await json(reg);
+
+  const verifier = 'v'.repeat(64);
+  const query = new URLSearchParams({
+    response_type: 'code',
+    client_id,
+    redirect_uri: CLAUDE_CALLBACK,
+    code_challenge: pkceChallenge(verifier),
+    code_challenge_method: 'S256',
+    state: 'st-1',
+    resource: 'https://example.test/mcp',
+  });
+
+  // Not signed in: off to sign-in, with the way back.
+  const anon = await app.request(`/oauth/authorize?${query}`);
+  assert.equal(anon.status, 302);
+  assert.match(anon.headers.get('location')!, /^\/login\?returnTo=%2Foauth%2Fauthorize%3F/);
+
+  // Signed in: the consent page names the app, where it returns and who you are.
+  const page = await app.request(`/oauth/authorize?${query}`, { headers: { cookie } });
+  const html = await page.text();
+  assert.match(html, /Allow Claude\?/);
+  assert.match(html, /claude\.ai/);
+  assert.ok(html.includes(user.email));
+  const token = /name="token" value="([^"]+)"/.exec(html)![1]!;
+
+  // A forged consent from someone else's session is refused.
+  const { cookie: otherCookie } = await signedInUser('other');
+  const forged = await app.request('/oauth/authorize', {
+    method: 'POST',
+    headers: { cookie: otherCookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token, decision: 'allow' }).toString(),
+  });
+  assert.equal(forged.status, 400);
+
+  const allowed = await app.request('/oauth/authorize', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token, decision: 'allow' }).toString(),
+  });
+  assert.equal(allowed.status, 302);
+  const back = new URL(allowed.headers.get('location')!);
+  assert.equal(back.origin + back.pathname, CLAUDE_CALLBACK);
+  assert.equal(back.searchParams.get('state'), 'st-1');
+  assert.equal(back.searchParams.get('iss'), 'https://example.test');
+  const code = back.searchParams.get('code')!;
+
+  const exchange = (v: string) =>
+    app.request('/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code', code, client_id, redirect_uri: CLAUDE_CALLBACK,
+        code_verifier: v, resource: 'https://example.test/mcp',
+      }).toString(),
+    });
+
+  // A wrong verifier burns the code: it is single-use whatever happens.
+  const wrong = await exchange('w'.repeat(64));
+  assert.equal(wrong.status, 400);
+  assert.equal((await json(wrong)).error, 'invalid_grant');
+  assert.equal((await exchange(verifier)).status, 400, 'a code never works twice');
+
+  // So run the flow again and exchange properly.
+  const page2 = await (await app.request(`/oauth/authorize?${query}`, { headers: { cookie } })).text();
+  const token2 = /name="token" value="([^"]+)"/.exec(page2)![1]!;
+  const allowed2 = await app.request('/oauth/authorize', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token: token2, decision: 'allow' }).toString(),
+  });
+  const code2 = new URL(allowed2.headers.get('location')!).searchParams.get('code')!;
+  const tokRes = await app.request('/oauth/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code', code: code2, client_id, redirect_uri: CLAUDE_CALLBACK, code_verifier: verifier,
+    }).toString(),
+  });
+  assert.equal(tokRes.status, 200);
+  const tokens = await json(tokRes);
+  assert.equal(tokens.token_type, 'Bearer');
+  assert.ok(tokens.access_token.startsWith('mmo_') && tokens.refresh_token.startsWith('mmr_'));
+
+  const mcp = (access: string) =>
+    app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${access}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+  const listed = await mcp(tokens.access_token);
+  assert.equal(listed.status, 200);
+  assert.ok(((await json(listed)).result.tools as Array<{ name: string }>).some((t) => t.name === 'list_accounts'));
+
+  // Refresh rotates: a new pair, and the old refresh token is dead.
+  const refresh = (r: string) =>
+    app.request('/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: r, client_id }).toString(),
+    });
+  const rotated = await refresh(tokens.refresh_token);
+  assert.equal(rotated.status, 200);
+  const next = await json(rotated);
+  assert.notEqual(next.refresh_token, tokens.refresh_token);
+  assert.equal((await refresh(tokens.refresh_token)).status, 400);
+
+  // The connection shows on the dashboard; disconnecting kills every token.
+  const grants = oauthGrants.forUser(user.id);
+  assert.equal(grants.length, 1);
+  assert.equal(grants[0]!.client_name, 'Claude');
+  oauthGrants.delete(grants[0]!.id, user.id);
+  const after = await mcp(next.access_token);
+  assert.equal(after.status, 401);
+  assert.match(after.headers.get('www-authenticate') ?? '', /invalid_token/);
+});
+
+test('declining sends the app back with access_denied and nothing else', async () => {
+  const { pkceChallenge, registerClient } = await import('./oauth/mcpAuth.js');
+  const app = await oauthApp();
+  const { cookie } = await signedInUser('deny');
+  const client = registerClient({ client_name: 'Claude', redirect_uris: [CLAUDE_CALLBACK] });
+  const q = new URLSearchParams({
+    response_type: 'code', client_id: client.id, redirect_uri: CLAUDE_CALLBACK,
+    code_challenge: pkceChallenge('x'.repeat(50)), code_challenge_method: 'S256', state: 's',
+  });
+  const html = await (await app.request(`/oauth/authorize?${q}`, { headers: { cookie } })).text();
+  const token = /name="token" value="([^"]+)"/.exec(html)![1]!;
+  const res = await app.request('/oauth/authorize', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token, decision: 'deny' }).toString(),
+  });
+  const loc = new URL(res.headers.get('location')!);
+  assert.equal(loc.searchParams.get('error'), 'access_denied');
+  assert.equal(loc.searchParams.get('code'), null);
+});
+
+test('an unknown client or a foreign redirect is refused on our own page, not redirected', async () => {
+  const { pkceChallenge, registerClient } = await import('./oauth/mcpAuth.js');
+  const app = await oauthApp();
+  const { cookie } = await signedInUser('fatal');
+  const client = registerClient({ client_name: 'Claude', redirect_uris: [CLAUDE_CALLBACK] });
+  for (const [clientId, redirect] of [
+    ['mmc_nope', CLAUDE_CALLBACK],
+    [client.id, 'https://evil.example/cb'],
+  ]) {
+    const q = new URLSearchParams({
+      response_type: 'code', client_id: clientId!, redirect_uri: redirect!,
+      code_challenge: pkceChallenge('y'.repeat(50)), code_challenge_method: 'S256',
+    });
+    const res = await app.request(`/oauth/authorize?${q}`, { headers: { cookie } });
+    assert.equal(res.status, 400);
+    assert.equal(res.headers.get('location'), null);
+  }
+  // Without PKCE the request is answered at the (registered) redirect instead.
+  const noPkce = new URLSearchParams({ response_type: 'code', client_id: client.id, redirect_uri: CLAUDE_CALLBACK });
+  const res = await app.request(`/oauth/authorize?${noPkce}`, { headers: { cookie } });
+  assert.equal(new URL(res.headers.get('location')!).searchParams.get('error'), 'invalid_request');
+});
+
+test('a Client ID Metadata Document client is fetched, checked and kept', async () => {
+  const { resolveMetadataClient, isMetadataClientId } = await import('./oauth/mcpAuth.js');
+  const id = `https://claude.ai/oauth/mcp-client-${process.pid}.json`;
+  assert.ok(isMetadataClientId(id));
+  assert.equal(isMetadataClientId('https://evil.example/client.json'), false, 'never fetched from other hosts');
+  assert.equal(isMetadataClientId('mmc_abc'), false);
+
+  const fake = (doc: unknown) => (async () => new Response(JSON.stringify(doc), { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(
+    resolveMetadataClient(id, fake({ client_id: 'https://claude.ai/other.json', redirect_uris: [CLAUDE_CALLBACK] })),
+    /different client_id/,
+  );
+  await assert.rejects(
+    resolveMetadataClient(id, fake({ client_id: id, redirect_uris: ['https://evil.example/cb'] })),
+    /not allowed/,
+  );
+  const client = await resolveMetadataClient(id, fake({ client_id: id, client_name: 'Claude', redirect_uris: [CLAUDE_CALLBACK] }));
+  assert.equal(client.id, id);
+  assert.equal(client.name, 'Claude');
+});
+
+test('sign-in only ever returns to a path on this site', async () => {
+  const { safeReturnTo } = await import('./web/routes.js');
+  assert.equal(safeReturnTo('/oauth/authorize?x=1'), '/oauth/authorize?x=1');
+  assert.equal(safeReturnTo('https://evil.example/'), '/');
+  assert.equal(safeReturnTo('//evil.example/'), '/');
+  assert.equal(safeReturnTo('/\\evil.example'), '/');
+});

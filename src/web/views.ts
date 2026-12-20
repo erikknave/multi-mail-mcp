@@ -1,4 +1,4 @@
-import type { AllowedLogin, ApiKey, User } from '../db/repo.js';
+import type { AllowedLogin, ApiKey, OAuthGrant, User } from '../db/repo.js';
 import { providerLabel } from '../providers.js';
 import type { accountStatus } from '../service.js';
 
@@ -217,6 +217,8 @@ export function dashboardPage(params: {
   user: User;
   accounts: AccountView[];
   keys: ApiKey[];
+  /** Applications connected with OAuth (claude.ai, ChatGPT …). */
+  connections?: Array<OAuthGrant & { client_name: string }>;
   newKey?: string;
   mcpUrl: string;
   /** False when the server has no Entra app registration, hiding the button. */
@@ -231,6 +233,7 @@ export function dashboardPage(params: {
     user,
     accounts,
     keys,
+    connections = [],
     newKey,
     mcpUrl,
     microsoftAvailable,
@@ -370,6 +373,34 @@ export function dashboardPage(params: {
      </div>
 
      <div class="card">
+       <h2>Connected apps</h2>
+       ${
+         connections.length === 0
+           ? `<p class="empty">None yet.</p>`
+           : connections
+               .map(
+                 (g) => `
+      <div class="row">
+        <div class="grow">
+          <div>${esc(g.client_name)}</div>
+          <div class="muted">connected ${esc(new Date(g.created_at * 1000).toISOString().slice(0, 10))} &middot;
+            ${g.last_used_at ? `last used ${esc(new Date(g.last_used_at * 1000).toISOString().slice(0, 16).replace('T', ' '))} UTC` : 'never used'}
+          </div>
+        </div>
+        <form class="inline" method="post" action="/connections/disconnect"
+              onsubmit="return confirm('Disconnect this app? It stops working immediately.')">
+          <input type="hidden" name="id" value="${esc(g.id)}">
+          <button class="danger" type="submit">Disconnect</button>
+        </form>
+      </div>`,
+               )
+               .join('')
+       }
+       <p class="muted">Claude or ChatGPT: add a custom connector with this address, no key needed.</p>
+       ${copyBlock('connector-url', mcpUrl, 'Copy address')}
+     </div>
+
+     <div class="card">
        <h2>API keys</h2>
        ${keyRows}
        <div class="row">
@@ -485,5 +516,42 @@ export function messagePage(
        ${notice(kind, body)}
        <a class="btn" href="/">Go to dashboard</a>
      </div>`,
+  );
+}
+
+/**
+ * The page where a signed-in person allows an application (claude.ai,
+ * ChatGPT …) to use this server on their behalf. The application's name is
+ * whatever it registered, so the page also names where it sends you back to,
+ * which is the part that cannot be faked.
+ */
+export function consentPage(params: {
+  user: User;
+  clientName: string;
+  destination: string;
+  accounts: string[];
+  token: string;
+}): string {
+  const { user, clientName, destination, accounts, token } = params;
+  return layout(
+    'Allow access — multi-mail-mcp',
+    `<div class="card">
+       <h2>Allow ${esc(clientName)}?</h2>
+       <p>
+         <strong>${esc(clientName)}</strong> (returns to <span class="mono">${esc(destination)}</span>)
+         asks to use multi-mail-mcp as <strong>${esc(user.email)}</strong>.
+       </p>
+       <p class="muted">
+         It gets the same access as an API key: read, send and delete mail, calendar entries and
+         files in every account below. Disconnect it any time on the dashboard.
+       </p>
+       <ul>${accounts.map((a) => `<li class="mono">${esc(a)}</li>`).join('')}</ul>
+       <form method="post" action="/oauth/authorize" style="display:flex;gap:8px">
+         <input type="hidden" name="token" value="${esc(token)}">
+         <button class="primary" type="submit" name="decision" value="allow">Allow</button>
+         <button type="submit" name="decision" value="deny">Cancel</button>
+       </form>
+     </div>`,
+    user,
   );
 }
